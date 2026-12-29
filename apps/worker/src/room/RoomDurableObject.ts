@@ -938,20 +938,6 @@ export class RoomDurableObject {
           pairGen: record.pairGen,
         });
 
-        // Notify ONLY the bound owner socket — never classmates.
-        const ownerSocket = this.getStudentSockets().find(
-          ({ attachment: a }) => a.peerId === record.ownerPeerId
-        );
-        if (ownerSocket) {
-          sendJson(ownerSocket.ws, {
-            v: PROTOCOL_VERSION,
-            type: 'companion-paired',
-            roomCode: record.roomCode,
-            companionPeerId: record.peerId,
-            ownerPeerId: record.ownerPeerId,
-            pairGen: record.pairGen,
-          });
-        }
         return;
       }
 
@@ -1035,6 +1021,37 @@ export class RoomDurableObject {
           doInstanceId: this.doInstanceId,
           rosterCount,
         });
+        return;
+      }
+
+      // Only announce a pair once the phone has attached its camera and signal handlers.
+      // A repeat request asks the same owner to restart ICE without redeeming another QR.
+      case 'companion-ready': {
+        const { active, revokedUpToGen } = await this.getCompanionState();
+        if (
+          attachment.role !== 'companion' ||
+          active?.companionPeerId !== attachment.peerId ||
+          active.pairGen !== msg.pairGen ||
+          attachment.pairGen !== msg.pairGen ||
+          msg.pairGen <= revokedUpToGen
+        ) {
+          sendError(ws, 'stale_pair_gen', 'This companion pairing is not active.');
+          return;
+        }
+        // Notify ONLY the bound owner socket — never classmates.
+        const ownerSocket = this.getStudentSockets().find(
+          ({ attachment: a }) => a.peerId === active.ownerPeerId
+        );
+        if (ownerSocket) {
+          sendJson(ownerSocket.ws, {
+            v: PROTOCOL_VERSION,
+            type: 'companion-paired',
+            roomCode: attachment.roomCode,
+            companionPeerId: active.companionPeerId,
+            ownerPeerId: active.ownerPeerId,
+            pairGen: active.pairGen,
+          });
+        }
         return;
       }
 

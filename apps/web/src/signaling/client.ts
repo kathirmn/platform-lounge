@@ -329,14 +329,22 @@ export class SignalingClient {
     return true;
   }
 
+  public sendCompanionReady(pairGen: number): boolean {
+    return this.sendPairSignal('companion-ready', pairGen);
+  }
+
   public sendCompanionRevoke(pairGen: number): boolean {
+    return this.sendPairSignal('companion-revoke', pairGen);
+  }
+
+  private sendPairSignal(type: 'companion-ready' | 'companion-revoke', pairGen: number): boolean {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
       return false;
     }
     this.socket.send(
       JSON.stringify({
         v: PROTOCOL_VERSION,
-        type: 'companion-revoke',
+        type,
         roomCode: this.roomCode,
         pairGen,
       })

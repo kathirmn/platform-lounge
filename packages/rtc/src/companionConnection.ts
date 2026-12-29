@@ -7,7 +7,14 @@ import { DEFAULT_STUN_SERVERS, type PeerConnectionState } from './peerConnection
 
 export type CompanionLinkSide = 'owner' | 'companion';
 
+export interface CompanionDiagnostics {
+  connectionState: RTCPeerConnectionState;
+  iceConnectionState: RTCIceConnectionState;
+  iceGatheringState: RTCIceGatheringState;
+}
+
 export interface CompanionPeerConnectionCallbacks {
+  onDiagnostics?(states: CompanionDiagnostics): void;
   onSignalOffer(remotePeerId: string, sdp: string): void;
   onSignalAnswer(remotePeerId: string, sdp: string): void;
   onSignalIce(remotePeerId: string, candidate: IceCandidatePayload): void;
@@ -46,6 +53,9 @@ export class CompanionPeerConnection {
   private videoSender: RTCRtpSender | null = null;
   private state: PeerConnectionState = 'idle';
   private closed = false;
+  private operations = Promise.resolve();
+  private waitingForAnswer = false;
+  private deadline?: ReturnType<typeof setTimeout>;
 
   constructor(options: CompanionPeerConnectionOptions) {
     this.side = options.side;
@@ -53,7 +63,9 @@ export class CompanionPeerConnection {
     this.callbacks = options.callbacks;
 
     const config: RTCConfiguration = {
-      iceServers: [...(options.iceServers ?? DEFAULT_STUN_SERVERS)],
+      iceServers: options.iceServers
+        ? [...options.iceServers]
+        : [...DEFAULT_STUN_SERVERS, { urls: 'stun:stun.l.google.com:19302' }],
       iceCandidatePoolSize: 2,
     };
 
@@ -78,7 +90,7 @@ export class CompanionPeerConnection {
       this.attachTransferChannel(transfer);
     }
 
-    this.setState('connecting');
+    this.beginAttempt();
   }
 
   public getState(): PeerConnectionState {
@@ -137,59 +149,84 @@ export class CompanionPeerConnection {
   /**
    * Owner initiates the video-only offer once companion-paired arrives.
    */
-  public async startOffer(): Promise<void> {
-    if (this.closed || this.side !== 'owner') {
-      return;
+  public startOffer(restart = false): Promise<void> {
+    if (this.side !== 'owner' || this.closed || this.waitingForAnswer) {
+      return Promise.resolve();
     }
-    const offer = await this.pc.createOffer();
-    await this.pc.setLocalDescription(offer);
-    if (this.pc.localDescription?.sdp) {
-      this.callbacks.onSignalOffer(this.remotePeerId, this.pc.localDescription.sdp);
-    }
+    this.waitingForAnswer = true;
+    this.beginAttempt();
+    return this.enqueue(async () => {
+      if (this.pc.signalingState === 'have-local-offer') {
+        await this.pc.setLocalDescription({ type: 'rollback' });
+      }
+      const offer = await this.pc.createOffer({ iceRestart: restart });
+      await this.pc.setLocalDescription(offer);
+      if (!this.closed && this.pc.localDescription?.sdp) {
+        this.callbacks.onSignalOffer(this.remotePeerId, this.pc.localDescription.sdp);
+      }
+    });
   }
 
-  public async handleRemoteOffer(sdp: string): Promise<void> {
-    if (this.closed || this.side !== 'companion') {
-      return;
-    }
-    await this.pc.setRemoteDescription({ type: 'offer', sdp });
-    await this.flushPendingIce();
-    const answer = await this.pc.createAnswer();
-    await this.pc.setLocalDescription(answer);
-    if (this.pc.localDescription?.sdp) {
-      this.callbacks.onSignalAnswer(this.remotePeerId, this.pc.localDescription.sdp);
-    }
+  public handleRemoteOffer(sdp: string): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.side !== 'companion') return;
+      this.beginAttempt();
+      await this.pc.setRemoteDescription({ type: 'offer', sdp });
+      await this.flushPendingIce();
+      const answer = await this.pc.createAnswer();
+      await this.pc.setLocalDescription(answer);
+      if (!this.closed && this.pc.localDescription?.sdp) {
+        this.callbacks.onSignalAnswer(this.remotePeerId, this.pc.localDescription.sdp);
+        this.checkRetainedConnection();
+      }
+    });
   }
 
-  public async handleRemoteAnswer(sdp: string): Promise<void> {
-    if (this.closed || this.side !== 'owner') {
-      return;
-    }
-    if (this.pc.signalingState !== 'have-local-offer') {
-      return;
-    }
-    await this.pc.setRemoteDescription({ type: 'answer', sdp });
-    await this.flushPendingIce();
+  public handleRemoteAnswer(sdp: string): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.side !== 'owner' || this.pc.signalingState !== 'have-local-offer') return;
+      await this.pc.setRemoteDescription({ type: 'answer', sdp });
+      this.waitingForAnswer = false;
+      await this.flushPendingIce();
+      this.checkRetainedConnection();
+    });
   }
 
-  public async handleRemoteIce(candidate: IceCandidatePayload): Promise<void> {
-    if (this.closed) {
-      return;
-    }
-    if (!this.pc.remoteDescription) {
+  public handleRemoteIce(candidate: IceCandidatePayload): Promise<void> {
+    return this.enqueue(async () => {
       this.pendingIce.push(candidate);
-      return;
-    }
-    try {
-      await this.pc.addIceCandidate({
-        candidate: candidate.candidate,
-        sdpMid: candidate.sdpMid ?? undefined,
-        sdpMLineIndex: candidate.sdpMLineIndex ?? undefined,
-        usernameFragment: candidate.usernameFragment ?? undefined,
-      });
-    } catch {
-      // Ignore stale candidates.
-    }
+      // During an ICE restart remoteDescription may still be the previous answer.
+      if (this.pc.remoteDescription && !this.waitingForAnswer) {
+        await this.flushPendingIce();
+      }
+    });
+  }
+
+  // WebSocket messages are ordered, but their async browser operations can overlap.
+  private enqueue(operation: () => Promise<void>): Promise<void> {
+    this.operations = this.operations.then(async () => {
+      if (!this.closed) await operation();
+    }).catch(() => {
+      if (!this.closed) this.failAttempt();
+    });
+    return this.operations;
+  }
+
+  private beginAttempt(): void {
+    clearTimeout(this.deadline);
+    this.deadline = setTimeout(() => this.failAttempt(), 30000);
+    this.setState('connecting');
+  }
+
+  private failAttempt(): void {
+    clearTimeout(this.deadline);
+    this.waitingForAnswer = false;
+    this.setState('failed');
+  }
+
+  public getDiagnostics(): CompanionDiagnostics {
+    const { connectionState, iceConnectionState, iceGatheringState } = this.pc;
+    return { connectionState, iceConnectionState, iceGatheringState };
   }
 
   public close(): void {
@@ -197,6 +234,8 @@ export class CompanionPeerConnection {
       return;
     }
     this.closed = true;
+    clearTimeout(this.deadline);
+    this.pendingIce.length = 0;
     try {
       this.controlChannel?.close();
     } catch {
@@ -250,6 +289,9 @@ export class CompanionPeerConnection {
       }
     };
 
+    this.pc.onicegatheringstatechange = () => {
+      if (!this.closed) this.callbacks.onDiagnostics?.(this.getDiagnostics());
+    };
     this.pc.onconnectionstatechange = () => this.syncState();
     this.pc.oniceconnectionstatechange = () => this.syncState();
   }
@@ -284,26 +326,32 @@ export class CompanionPeerConnection {
     }
   }
 
+  // A successful restart can retain a working transport without another state event.
+  private checkRetainedConnection(): void {
+    if (this.pc.connectionState === 'connected' &&
+        ['connected', 'completed'].includes(this.pc.iceConnectionState)) {
+      this.syncState();
+    }
+  }
+
   private syncState(): void {
     if (this.closed) {
       return;
     }
+    this.callbacks.onDiagnostics?.(this.getDiagnostics());
     const conn = this.pc.connectionState;
     const ice = this.pc.iceConnectionState;
-    if (conn === 'connected' || ice === 'connected' || ice === 'completed') {
-      this.setState('connected');
-      return;
-    }
     if (conn === 'failed' || ice === 'failed') {
-      this.setState('failed');
+      this.failAttempt();
       return;
     }
-    if (conn === 'disconnected' || ice === 'disconnected') {
-      this.setState('reconnecting');
-      return;
-    }
-    if (conn === 'closed' || ice === 'closed') {
+    if (conn === 'disconnected' || ice === 'disconnected' || conn === 'closed' || ice === 'closed') {
       this.setState('disconnected');
+      return;
+    }
+    if (conn === 'connected' && (ice === 'connected' || ice === 'completed')) {
+      clearTimeout(this.deadline);
+      this.setState('connected');
       return;
     }
     this.setState('connecting');

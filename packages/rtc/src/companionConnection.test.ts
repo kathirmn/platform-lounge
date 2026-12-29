@@ -8,6 +8,22 @@ class MockCompanionPC {
   public localDescription: RTCSessionDescriptionInit | null = null;
   public remoteDescription: RTCSessionDescriptionInit | null = null;
 
+  public iceGatheringState: RTCIceGatheringState = 'new';
+  public onicegatheringstatechange: (() => void) | null = null;
+  public createOffer = vi.fn(async () => ({ type: 'offer', sdp: 'local-offer' }));
+  public createAnswer = vi.fn(async () => ({ type: 'answer', sdp: 'local-answer' }));
+  public addIceCandidate = vi.fn<(candidate: RTCIceCandidateInit) => Promise<void>>().mockResolvedValue(undefined);
+
+  public async setRemoteDescription(description: RTCSessionDescriptionInit) {
+    this.remoteDescription = description;
+    this.signalingState = description.type === 'offer' ? 'have-remote-offer' : 'stable';
+  }
+
+  public async setLocalDescription(description: RTCSessionDescriptionInit) {
+    this.localDescription = description;
+    this.signalingState = description.type === 'offer' ? 'have-local-offer' : 'stable';
+  }
+
   public onicecandidate: ((e: { candidate: RTCIceCandidate | null }) => void) | null = null;
   public ontrack: ((e: { track: MediaStreamTrack; streams: MediaStream[] }) => void) | null = null;
   public ondatachannel: ((e: { channel: RTCDataChannel }) => void) | null = null;
@@ -104,5 +120,73 @@ describe('CompanionPeerConnection (Phase 3C/4B companion-transfer & video suspen
     expect(mockPc.replaceTrackSpy).toHaveBeenCalledWith(videoTrack);
 
     phoneLink.close();
+  });
+});
+
+describe('companion negotiation', () => {
+  function setup(side: 'owner' | 'companion') {
+    const pc = new MockCompanionPC();
+    const callbacks = {
+      onSignalOffer: vi.fn(),
+      onSignalAnswer: vi.fn(),
+      onSignalIce: vi.fn(),
+      onStateChange: vi.fn(),
+      onControlChannel: vi.fn(),
+      onDiagnostics: vi.fn(),
+    };
+    const link = new CompanionPeerConnection({
+      side, callbacks, remotePeerId: 'peer_other01',
+      peerConnectionFactory: (config) => {
+        expect(config.iceServers?.length).toBeGreaterThan(1);
+        return pc as unknown as RTCPeerConnection;
+      },
+    });
+    return { pc, callbacks, link };
+  }
+
+  it.each(['owner', 'companion'] as const)('orders early and concurrent ICE for %s', async (side) => {
+    const { pc, link } = setup(side);
+    if (side === 'owner') await link.startOffer();
+    await link.handleRemoteIce({ candidate: 'stale' });
+    await link.handleRemoteIce({ candidate: 'early' });
+    expect(pc.addIceCandidate).not.toHaveBeenCalled();
+    pc.addIceCandidate.mockRejectedValueOnce(new Error('stale'));
+    await Promise.all([
+      side === 'owner' ? link.handleRemoteAnswer('answer') : link.handleRemoteOffer('offer'),
+      link.handleRemoteIce({ candidate: 'during' }),
+    ]);
+    expect(pc.addIceCandidate.mock.calls.map(([c]) => c.candidate)).toEqual([
+      'stale', 'early', 'during',
+    ]);
+    link.close();
+  });
+
+  it('reports gathering, prioritizes ICE failures and coalesces overlapping retries', async () => {
+    const { pc, callbacks, link } = setup('owner');
+    await link.startOffer();
+    await link.handleRemoteAnswer('answer');
+    pc.connectionState = 'connected';
+    pc.iceConnectionState = 'connected';
+    pc.iceGatheringState = 'complete';
+    pc.onicegatheringstatechange?.();
+    expect(callbacks.onDiagnostics).toHaveBeenCalledWith({
+      connectionState: 'connected', iceConnectionState: 'connected', iceGatheringState: 'complete',
+    });
+    pc.onconnectionstatechange?.();
+    expect(link.getState()).toBe('connected');
+    pc.iceConnectionState = 'disconnected';
+    pc.oniceconnectionstatechange?.();
+    expect(link.getState()).toBe('disconnected');
+    pc.iceConnectionState = 'failed';
+    pc.oniceconnectionstatechange?.();
+    expect(link.getState()).toBe('failed');
+    await Promise.all([link.startOffer(true), link.startOffer(true)]);
+    expect(pc.createOffer).toHaveBeenCalledTimes(2);
+    expect(pc.createOffer).toHaveBeenLastCalledWith({ iceRestart: true });
+    await link.handleRemoteIce({ candidate: 'restart' });
+    expect(pc.addIceCandidate).not.toHaveBeenCalled();
+    await link.handleRemoteAnswer('fresh');
+    expect(pc.addIceCandidate).toHaveBeenCalledTimes(1);
+    link.close();
   });
 });

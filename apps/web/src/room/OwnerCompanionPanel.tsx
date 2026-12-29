@@ -19,7 +19,8 @@ import {
   type CompanionCommandResultMessage,
   type CompanionMode,
 } from '@platform-lounge/protocol';
-import type { PeerConnectionState } from '@platform-lounge/rtc';
+import { CompanionLinkBadge, CompanionLinkDetails } from '../companion/CompanionLinkStatus';
+import type { CompanionDiagnostics, PeerConnectionState } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { copyTextWithFallback } from '../lib/clipboard';
 import { ApiError, requestCompanionPair } from '../signaling/client';
@@ -29,6 +30,8 @@ import type { ActiveSharedPageView } from './useStudyRoomRtc';
 export interface ActiveCompanionHandle {
   readonly companionPeerId: string;
   readonly pairGen: number;
+  readonly diagnostics: CompanionDiagnostics;
+  readonly retry: () => void;
   readonly rtcState: PeerConnectionState;
   readonly remoteStream: MediaStream | null;
   readonly controlChannel: RTCDataChannel | null;
@@ -98,6 +101,7 @@ export function OwnerCompanionPanel({
   const [channelOpen, setChannelOpen] = useState(false);
   const [lastResult, setLastResult] = useState<CompanionCommandResultMessage | null>(null);
 
+  const [playBlocked, setPlayBlocked] = useState(false);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const transferSessionRef = useRef<PageTransferSession | null>(null);
   const lastSyncedSketchKeyRef = useRef<string | null>(null);
@@ -146,6 +150,14 @@ export function OwnerCompanionPanel({
     }
   }, [activeCompanion]);
 
+  const playPreview = useCallback((el: HTMLVideoElement) => {
+    void el.play().catch((error: DOMException) => {
+      if (el === previewVideoRef.current && error.name !== 'AbortError') setPlayBlocked(true);
+    });
+  }, []);
+
+  const showPreview = settings.mode !== 'sketch' && activeCompanion?.rtcState === 'connected';
+
   // Bind remote video stream to private preview element (muted, video-only).
   useEffect(() => {
     const el = previewVideoRef.current;
@@ -153,7 +165,11 @@ export function OwnerCompanionPanel({
       return;
     }
     el.srcObject = activeCompanion?.remoteStream ?? null;
-  }, [activeCompanion?.remoteStream]);
+    if (el.srcObject) playPreview(el);
+    return () => {
+      el.srcObject = null;
+    };
+  }, [activeCompanion?.remoteStream, showPreview, playPreview]);
 
   // Listen to companion-transfer DataChannel for incoming private drafts (phone -> owner only)
   // and reuse it to send approved pages to the phone for Sketch Pad mode.
@@ -395,7 +411,7 @@ export function OwnerCompanionPanel({
                 ? 'badge-warning'
                 : isSketchMode
                   ? 'badge-primary'
-                  : 'badge-success'
+                  : 'badge-neutral'
             }`}
             data-testid="owner-companion-badge"
           >
@@ -408,6 +424,7 @@ export function OwnerCompanionPanel({
         ) : (
           <span className="badge badge-neutral">Not paired</span>
         )}
+        {activeCompanion && <CompanionLinkBadge state={activeCompanion.rtcState} />}
       </div>
 
       {!activeCompanion ? (
@@ -465,16 +482,23 @@ export function OwnerCompanionPanel({
         </>
       ) : (
         <div data-testid="owner-companion-preview">
+          <CompanionLinkDetails
+            state={activeCompanion.rtcState}
+            diagnostics={activeCompanion.diagnostics}
+            retry={activeCompanion.retry}
+          />
           <div className="private-banner" data-testid="private-preview-badge">
             {isSketchMode
               ? 'Phone in Sketch Pad mode — camera & torch off; phone strokes relay under your name'
               : 'Private preview — classmates cannot see this yet'}
           </div>
 
-          {!isSketchMode && (
+          {showPreview && (
             <div className="viewfinder-box">
               <video
                 ref={previewVideoRef}
+                onLoadedMetadata={(event) => playPreview(event.currentTarget)}
+                onPlaying={() => setPlayBlocked(false)}
                 autoPlay
                 playsInline
                 muted
@@ -483,6 +507,13 @@ export function OwnerCompanionPanel({
                 data-testid="owner-preview-video"
               />
             </div>
+          )}
+
+          {showPreview && playBlocked && (
+            <button type="button" className="btn btn-secondary"
+              onClick={() => previewVideoRef.current && playPreview(previewVideoRef.current)}>
+              Play preview
+            </button>
           )}
 
           <div className="companion-controls">
@@ -532,7 +563,7 @@ export function OwnerCompanionPanel({
                 onClick={handleShutter}
                 data-testid="remote-shutter-button"
               >
-                Shutter test
+                Capture page
               </button>
 
               <button

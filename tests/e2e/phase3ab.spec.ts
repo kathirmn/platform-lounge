@@ -2,6 +2,19 @@ import { expect, test, type Page } from '@playwright/test';
 
 async function installCompanionSpies(page: Page) {
   await page.addInitScript(() => {
+    // Inject a transient ICE state only on the video link. Retry uses real SDP and ICE.
+    const NativePeer = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends NativePeer {
+      constructor(config?: RTCConfiguration) {
+        super(config);
+        window.addEventListener('simulate-ice-failure', () => {
+          if (!this.getTransceivers().some((t) => t.receiver.track.kind === 'video')) return;
+          Object.defineProperty(this, 'iceConnectionState', { configurable: true, value: 'failed' });
+          this.dispatchEvent(new Event('iceconnectionstatechange'));
+          Reflect.deleteProperty(this, 'iceConnectionState');
+        });
+      }
+    };
     const tracker = {
       getUserMediaConstraints: [] as Array<MediaStreamConstraints | undefined>,
       copiedTexts: [] as string[],
@@ -148,7 +161,27 @@ test.describe('Phase 3A-3B companion pairing and private camera control', () => 
     await expect(classmatePage.getByTestId('owner-companion-preview')).toHaveCount(0);
     await expect(classmatePage.getByTestId('roster-list').locator('li')).toHaveCount(2);
 
-    // 6. Test remote controls: Rotate, Shutter test, and honest unsupported torch badge
+    await expect(ownerPage.getByTestId('remote-shutter-button')).toHaveText('Capture page');
+    for (const retryPage of [phonePage, ownerPage]) {
+      for (const page of [ownerPage, phonePage]) {
+        await expect(page.getByTestId('companion-link-state')).toHaveText('Live');
+        await page.evaluate(() => window.dispatchEvent(new Event('simulate-ice-failure')));
+        await expect(page.getByTestId('companion-link-state')).toHaveText('Link failed');
+        await expect(page.getByTestId('companion-diagnostics')).toContainText('ICE: failed');
+        await expect(page.getByText(/Connect both devices to the same Wi-Fi/)).toBeVisible();
+      }
+      await expect(ownerPage.getByTestId('owner-preview-video')).toHaveCount(0);
+      await expect(ownerPage.getByTestId('remote-shutter-button')).toBeDisabled();
+      await retryPage.getByRole('button', { name: 'Retry link' }).click();
+      for (const page of [ownerPage, phonePage]) {
+        await expect(page.getByTestId('companion-link-state')).toHaveText('Live');
+      }
+      await expect.poll(() => ownerPage.getByTestId('owner-preview-video').evaluate(
+        (el: HTMLVideoElement) => !el.paused && el.videoWidth > 0 && el.currentTime > 0
+      )).toBe(true);
+    }
+
+    // 6. Test remote controls: Rotate, Capture page, and honest unsupported torch badge
     await expect(ownerPage.getByTestId('remote-torch-toggle')).toBeDisabled();
     await expect(ownerPage.getByTestId('remote-torch-toggle')).toHaveText('Torch unsupported');
 

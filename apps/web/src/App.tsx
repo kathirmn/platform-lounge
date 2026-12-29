@@ -262,6 +262,10 @@ export function App({ userAgentOverride }: AppProps) {
             });
           },
           onCompanionPaired: (info) => {
+            if (companionPeerIdRef.current === info.companionPeerId && companionPcRef.current) {
+              void companionPcRef.current.startOffer(true);
+              return;
+            }
             closeCompanionLink();
             companionPeerIdRef.current = info.companionPeerId;
             const cpc = new CompanionPeerConnection({
@@ -271,6 +275,11 @@ export function App({ userAgentOverride }: AppProps) {
                 onSignalOffer: (to, sdp) => client.sendOffer(to, sdp),
                 onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
                 onSignalIce: (to, candidate) => client.sendIce(to, candidate),
+                onDiagnostics: (diagnostics) => {
+                  setActiveCompanion((prev) =>
+                    prev?.pairGen === info.pairGen ? { ...prev, diagnostics } : prev
+                  );
+                },
                 onStateChange: (nextState) => {
                   setActiveCompanion((prev) =>
                     prev && prev.pairGen === info.pairGen ? { ...prev, rtcState: nextState } : prev
@@ -302,6 +311,8 @@ export function App({ userAgentOverride }: AppProps) {
               companionPeerId: info.companionPeerId,
               pairGen: info.pairGen,
               rtcState: cpc.getState(),
+              diagnostics: cpc.getDiagnostics(),
+              retry: () => void cpc.startOffer(true),
               remoteStream: null,
               controlChannel: cpc.getControlChannel(),
               transferChannel: cpc.getTransferChannel(),

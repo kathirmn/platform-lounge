@@ -209,7 +209,7 @@ test.describe('Phase 4A–4B: Shared Page Ink & Paired Phone Sketch Pad', () => 
     await phonePage.goto(pairingUrl);
     await expect(phonePage.getByTestId('companion-consent-view')).toBeVisible({ timeout: 15_000 });
     await phonePage.getByTestId('companion-approve-button').click();
-    await expect(phonePage.getByTestId('companion-status-badge')).toContainText('connected', {
+    await expect(phonePage.getByTestId('companion-link-state')).toHaveText('Live', {
       timeout: 20_000,
     });
     await expect(ownerPage.getByTestId('companion-mode-toggle')).toBeEnabled({ timeout: 15_000 });

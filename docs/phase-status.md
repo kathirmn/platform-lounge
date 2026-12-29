@@ -281,3 +281,22 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `735e8c7` to return cleanly to `14644d5` (Phase 3C–3D).
   - **Next selectable step**: Phase 4C (Blind Pin) & Phase 4D (Local PDF export) after physical verification or on explicit user go-ahead. Do **not** start Phase 4C automatically.
+
+### Phase 4C–4D • Blind Pin and local PDF evidence recovered
+
+- Status — Automated live check PASS. Physical Phase 4 verification PENDING.
+- Revision and files — `450ae18` on main added Blind Pin in `packages/ink`, local rendering in `packages/export`, room, canvas, companion and PDF UI in `apps/web`, Worker build metadata and `tests/e2e/phase4cd.spec.ts`.
+- Deployment — Antigravity quota interrupted logging. Before changing the deployment, `curl.exe -fsS https://platform-lounge.mnkathir2004.workers.dev/api/health` exited 0 with `{"ok":true,"phase":"4C-4D","buildId":"phase4cd-20261229-01"}`.
+- Reverified on Windows with Node 26.13.0 and Playwright Chromium 161. With `E2E_BASE_URL` set to the deployed origin, `npx playwright test tests/e2e/phase4cd.spec.ts` exited 0 (1/1). Synthetic browsers verified ink, private guesses before reveal, rejection of non-host reveal, host reveal, offline PDF privacy and missing answers on disconnect. Original local command logs were unavailable. The full local regression results below cover these features.
+- Physical result — FAIL for the private media link in room `9GF4E4`. Android Chrome on 5G+ redeemed the QR token and opened the rear camera. Windows Chrome on Wi-Fi showed “Paired (gen 1)”, a black preview and “Shutter test” while the phone reported “Link: failed”. No ICE trace established whether the cause was network traversal or negotiation.
+- Rollback — Revert `450ae18` to restore `da42404`. Next step is the Phase 4 companion retest.
+
+### Phase 4C–4D • Companion link recovery
+
+- Revision and files — Build `phase4cd-20261229-02` based on `450ae18`. Changed companion RTC and tests in `packages/rtc/src`, readiness signaling in `packages/protocol/src/signaling.ts`, `apps/worker/src/room` and `apps/web/src/signaling/client.ts`, Worker build ID, web App, CompanionView, CompanionLinkStatus, OwnerCompanionPanel and Phase 3AB/4AB browser tests.
+- Findings — The laptop routes companion signals in `App.tsx` before the student handler in `useStudyRoomRtc.ts`. A connected peer state could mask an ICE failure. The preview also needed explicit playback and rebinding after returning from Sketch Pad.
+- Changes — The authenticated phone announces readiness after camera attachment. Only its bound owner can receive the notification. The laptop offers, serializes trickle ICE with SDP, and restarts ICE on either device’s request. Companion STUN uses Cloudflare and Google. Both devices expose peer, ICE and gathering states without addresses or SDP. Failed links hide the laptop video and disable capture. No TURN or Phase 5 work.
+- Local verification — PASS on Windows, Node 26.13.0, npm 11.20.0, Chromium 161. `npm ci`, `npm run lint`, `npm run typecheck`, `npm run test` (69/69 across 15 files), `npm run build` and `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` each exited 0. Vite warned about bundle size. No dependency changes.
+- Browser regression — `npm run test:e2e` exited 1 with six parallel workers (timeouts during local navigation or room startup, including Phase 0). `npm run test:e2e -- --workers=1` exited 0, all 11 passed against local Wrangler. The companion test injects ICE failure while a real Chromium video link is up, checks both status displays and disabled capture, then verifies recovery via each Retry button and advancing playback. Unit tests cover early and concurrent ICE, stale candidates, state priority and overlapping retries.
+- Physical verification — PENDING. Reload both clients, pair Windows Chrome on Wi-Fi with Android Chrome on 5G+, and allow the rear camera. Record peer, ICE and gathering states on both screens. If blocked, check for Link failed and no black preview, join the same Wi-Fi and tap Retry link. If switching networks closed signaling, pair with a fresh QR. Confirm Live, moving video, Capture page into a private draft and revoke. Repeat with Retry from the other device. STUN cannot guarantee a direct cross-network path.
+- Rollback and next step — Revert the companion recovery commit to restore `450ae18` and redeploy both web and Worker together. Complete the remaining physical Phase 4 checks before advancing.

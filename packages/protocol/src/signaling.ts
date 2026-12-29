@@ -69,6 +69,13 @@ export interface ClientWakeProbeMessage {
   readonly roomCode: string;
 }
 
+export interface ClientCompanionReadyMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'companion-ready';
+  readonly roomCode: string;
+  readonly pairGen: number;
+}
+
 export interface ClientCompanionRevokeMessage {
   readonly v: typeof PROTOCOL_VERSION;
   readonly type: 'companion-revoke';
@@ -83,7 +90,8 @@ export type ClientSignalingMessage =
   | ClientIceMessage
   | ClientLeaveMessage
   | ClientWakeProbeMessage
-  | ClientCompanionRevokeMessage;
+  | ClientCompanionRevokeMessage
+  | ClientCompanionReadyMessage;
 
 export type SignalingErrorCode =
   | 'binary_not_allowed'
@@ -261,6 +269,7 @@ const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> 
   ice: new Set(['v', 'type', 'roomCode', 'to', 'candidate']),
   leave: new Set(['v', 'type', 'roomCode']),
   'wake-probe': new Set(['v', 'type', 'roomCode']),
+  'companion-ready': new Set(['v', 'type', 'roomCode', 'pairGen']),
   'companion-revoke': new Set(['v', 'type', 'roomCode', 'pairGen']),
 };
 
@@ -378,6 +387,7 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
     parsed.type !== 'ice' &&
     parsed.type !== 'leave' &&
     parsed.type !== 'wake-probe' &&
+    parsed.type !== 'companion-ready' &&
     parsed.type !== 'companion-revoke'
   ) {
     return {
@@ -455,6 +465,7 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
         },
       };
 
+    case 'companion-ready':
     case 'companion-revoke': {
       if (
         typeof parsed.pairGen !== 'number' ||
@@ -471,7 +482,7 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
         ok: true,
         message: {
           v: PROTOCOL_VERSION,
-          type: 'companion-revoke',
+          type: parsed.type,
           roomCode,
           pairGen: parsed.pairGen,
         },

@@ -462,6 +462,12 @@ describe('RoomDurableObject', () => {
         JSON.stringify({ v: 1, type: 'auth', roomCode: 'PAIR01', ticket: redeemed.wsTicket })
       );
       expect(roomAfterWake.getRosterSnapshot()).toHaveLength(2);
+      const ready = JSON.stringify({
+        v: 1, type: 'companion-ready', roomCode: 'PAIR01', pairGen: redeemed.pairGen,
+      });
+      await roomAfterWake.webSocketMessage(guestWs as unknown as WebSocket, ready);
+      expect(hostWs.allJson().some((m) => m.type === 'companion-paired')).toBe(false);
+      await roomAfterWake.webSocketMessage(compWs as unknown as WebSocket, ready);
       expect(hostWs.lastJson()).toMatchObject({
         type: 'companion-paired',
         companionPeerId: redeemed.companionPeerId,

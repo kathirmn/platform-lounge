@@ -14,6 +14,7 @@ export {
 
 export {
   CompanionPeerConnection,
+  type CompanionDiagnostics,
   type CompanionLinkSide,
   type CompanionPeerConnectionCallbacks,
   type CompanionPeerConnectionOptions,

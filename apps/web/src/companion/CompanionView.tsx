@@ -18,7 +18,8 @@ import {
   type CompanionMode,
   type CompanionRedeemResponse,
 } from '@platform-lounge/protocol';
-import { CompanionPeerConnection, type PeerConnectionState } from '@platform-lounge/rtc';
+import { CompanionLinkBadge, CompanionLinkDetails } from './CompanionLinkStatus';
+import { CompanionPeerConnection, type CompanionDiagnostics, type PeerConnectionState } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { StudyCanvas } from '../canvas/StudyCanvas';
 import {
@@ -45,6 +46,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
   const [stage, setStage] = useState<CompanionStage>('redeeming');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [redeemed, setRedeemed] = useState<CompanionRedeemResponse | null>(null);
+  const [diagnostics, setDiagnostics] = useState<CompanionDiagnostics | null>(null);
   const [rtcState, setRtcState] = useState<PeerConnectionState>('idle');
   const [paused, setPaused] = useState(false);
   const [mode, setMode] = useState<CompanionMode>('camera');
@@ -306,7 +308,8 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               onSignalOffer: (to, sdp) => client.sendOffer(to, sdp),
               onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
               onSignalIce: (to, candidate) => client.sendIce(to, candidate),
-              onStateChange: (nextState) => setRtcState(nextState),
+              onStateChange: setRtcState,
+              onDiagnostics: setDiagnostics,
               onTransferChannel: (channel) => {
                 transferSessionRef.current?.destroy();
                 const syncTransferOpen = () => setTransferReady(channel.readyState === 'open');
@@ -434,6 +437,8 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
           });
           pc.attachLocalVideoTrack(videoTrack, stream);
           pcRef.current = pc;
+          setDiagnostics(pc.getDiagnostics());
+          client.sendCompanionReady(redeemed.pairGen);
         },
         onPresence: () => undefined,
         onWakeAck: () => undefined,
@@ -719,9 +724,19 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
           }`}
           data-testid="companion-status-badge"
         >
-          {paused ? 'Paused' : mode === 'sketch' ? 'Sketch Pad' : `Link: ${rtcState}`}
+          {paused ? 'Paused' : mode === 'sketch' ? 'Sketch Pad' : 'Camera'}
         </span>
+        <CompanionLinkBadge state={rtcState} />
       </div>
+      <CompanionLinkDetails
+        state={rtcState}
+        diagnostics={diagnostics}
+        retry={() => {
+          if (!redeemed || !clientRef.current?.sendCompanionReady(redeemed.pairGen)) {
+            setErrorMessage('Signaling closed. Unpair and scan a fresh QR code.');
+          }
+        }}
+      />
 
       {mode === 'sketch' ? (
         <>
@@ -828,7 +843,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={!transferReady}
+              disabled={!transferReady || rtcState !== 'connected'}
               onClick={() => importInputRef.current?.click()}
               data-testid="companion-import-button"
             >
