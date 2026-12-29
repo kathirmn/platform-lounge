@@ -366,4 +366,165 @@ describe('RoomDurableObject', () => {
       vi.useRealTimers();
     }
   });
+
+  it('enforces single-use 5-min QR pairing, replay rejection across wake, 1-companion cap, owner-only boundary, and pairGen revocation', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-29T14:00:00Z'));
+      const { ctx, addSocket } = createMockDurableObjectState();
+      const room = new RoomDurableObject(ctx);
+
+      // Host + Classmate join
+      const hostCreate = await room.fetch(
+        new Request('https://room.internal/internal/create', {
+          method: 'POST',
+          body: JSON.stringify({ roomCode: 'PAIR01', nickname: 'Alice' }),
+        })
+      );
+      const host = (await hostCreate.json()) as CreateRoomResponse;
+      const hostWs = addSocket('PAIR01');
+      await room.webSocketMessage(
+        hostWs as unknown as WebSocket,
+        JSON.stringify({ v: 1, type: 'auth', roomCode: 'PAIR01', ticket: host.wsTicket })
+      );
+
+      const guestEx = await room.fetch(
+        new Request('https://room.internal/internal/session', {
+          method: 'POST',
+          body: JSON.stringify({ inviteSecret: host.inviteSecret, nickname: 'Bob' }),
+        })
+      );
+      const guest = (await guestEx.json()) as ExchangeSessionResponse;
+      const guestWs = addSocket('PAIR01');
+      await room.webSocketMessage(
+        guestWs as unknown as WebSocket,
+        JSON.stringify({ v: 1, type: 'auth', roomCode: 'PAIR01', ticket: guest.wsTicket })
+      );
+
+      // 1. Issue expired QR test (5-minute TTL)
+      const expPairRes = await room.fetch(
+        new Request('https://room.internal/internal/companion/pair', {
+          method: 'POST',
+          body: JSON.stringify({ sessionToken: host.sessionToken }),
+        })
+      );
+      expect(expPairRes.status).toBe(201);
+      const expPair = (await expPairRes.json()) as { pairingSecret: string; pairGen: number };
+
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1000);
+      const expiredRedeem = await room.fetch(
+        new Request('https://room.internal/internal/companion/redeem', {
+          method: 'POST',
+          body: JSON.stringify({ pairingSecret: expPair.pairingSecret }),
+        })
+      );
+      expect(expiredRedeem.status).toBe(403);
+
+      // 2. Issue fresh QR and redeem atomically
+      const pairRes = await room.fetch(
+        new Request('https://room.internal/internal/companion/pair', {
+          method: 'POST',
+          body: JSON.stringify({ sessionToken: host.sessionToken }),
+        })
+      );
+      expect(pairRes.status).toBe(201);
+      const pair = (await pairRes.json()) as { pairingSecret: string; pairGen: number };
+
+      const redeemRes = await room.fetch(
+        new Request('https://room.internal/internal/companion/redeem', {
+          method: 'POST',
+          body: JSON.stringify({ pairingSecret: pair.pairingSecret }),
+        })
+      );
+      expect(redeemRes.status).toBe(200);
+      const redeemed = (await redeemRes.json()) as {
+        companionPeerId: string;
+        ownerPeerId: string;
+        pairGen: number;
+        wsTicket: string;
+      };
+      expect(redeemed.ownerPeerId).toBe(host.peerId);
+
+      // 3. Replayed QR MUST fail even after simulated DO hibernation wake
+      const roomAfterWake = new RoomDurableObject(ctx);
+      const replayRedeem = await roomAfterWake.fetch(
+        new Request('https://room.internal/internal/companion/redeem', {
+          method: 'POST',
+          body: JSON.stringify({ pairingSecret: pair.pairingSecret }),
+        })
+      );
+      expect(replayRedeem.status).toBe(403);
+
+      // 4. Authenticate companion -> only owner gets companion-paired; student roster stays 2
+      const compWs = addSocket('PAIR01');
+      await roomAfterWake.webSocketMessage(
+        compWs as unknown as WebSocket,
+        JSON.stringify({ v: 1, type: 'auth', roomCode: 'PAIR01', ticket: redeemed.wsTicket })
+      );
+      expect(roomAfterWake.getRosterSnapshot()).toHaveLength(2);
+      expect(hostWs.lastJson()).toMatchObject({
+        type: 'companion-paired',
+        companionPeerId: redeemed.companionPeerId,
+        pairGen: redeemed.pairGen,
+      });
+      expect(guestWs.allJson().some((m) => m.type === 'companion-paired')).toBe(false);
+
+      // 5. 1-companion-per-room cap enforced
+      const secondPairAttempt = await roomAfterWake.fetch(
+        new Request('https://room.internal/internal/companion/pair', {
+          method: 'POST',
+          body: JSON.stringify({ sessionToken: guest.sessionToken }),
+        })
+      );
+      expect(secondPairAttempt.status).toBe(409);
+
+      // 6. Non-owner classmate attempting to signal or revoke companion is rejected
+      await roomAfterWake.webSocketMessage(
+        guestWs as unknown as WebSocket,
+        JSON.stringify({
+          v: 1,
+          type: 'offer',
+          roomCode: 'PAIR01',
+          to: redeemed.companionPeerId,
+          sdp: 'v=0\r\ns=hijack\r\n',
+        })
+      );
+      expect(guestWs.lastJson()).toMatchObject({
+        type: 'error',
+        code: 'unauthorized_companion_target',
+      });
+
+      await roomAfterWake.webSocketMessage(
+        guestWs as unknown as WebSocket,
+        JSON.stringify({
+          v: 1,
+          type: 'companion-revoke',
+          roomCode: 'PAIR01',
+          pairGen: redeemed.pairGen,
+        })
+      );
+      expect(guestWs.lastJson()).toMatchObject({
+        type: 'error',
+        code: 'unauthorized_companion_target',
+      });
+
+      // 7. Owner revokes companion -> closes companion socket and notifies owner
+      await roomAfterWake.webSocketMessage(
+        hostWs as unknown as WebSocket,
+        JSON.stringify({
+          v: 1,
+          type: 'companion-revoke',
+          roomCode: 'PAIR01',
+          pairGen: redeemed.pairGen,
+        })
+      );
+      expect(compWs.closed).toBe(true);
+      expect(hostWs.lastJson()).toMatchObject({
+        type: 'companion-revoked',
+        pairGen: redeemed.pairGen,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

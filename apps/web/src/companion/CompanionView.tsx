@@ -1,0 +1,455 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  PhoneCameraController,
+  type CameraTrackLike,
+} from '@platform-lounge/camera';
+import {
+  parsePairingUrl,
+  scrubInviteFragment,
+  type CameraSettingsSnapshot,
+  type CompanionRedeemResponse,
+} from '@platform-lounge/protocol';
+import { CompanionPeerConnection, type PeerConnectionState } from '@platform-lounge/rtc';
+import {
+  ApiError,
+  SignalingClient,
+  redeemCompanionPairing,
+} from '../signaling/client';
+
+interface CompanionViewProps {
+  readonly currentHref: string;
+  readonly currentOrigin: string;
+  readonly onExit: () => void;
+}
+
+type CompanionStage =
+  | 'invalid'
+  | 'redeeming'
+  | 'consent'
+  | 'active'
+  | 'revoked'
+  | 'error';
+
+export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionViewProps) {
+  const [stage, setStage] = useState<CompanionStage>('redeeming');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [redeemed, setRedeemed] = useState<CompanionRedeemResponse | null>(null);
+  const [rtcState, setRtcState] = useState<PeerConnectionState>('idle');
+  const [paused, setPaused] = useState(false);
+  const [settings, setSettings] = useState<CameraSettingsSnapshot>({
+    rotation: 0,
+    paused: false,
+  });
+  const [lastCommandSummary, setLastCommandSummary] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const controllerRef = useRef<PhoneCameraController | null>(null);
+  const pcRef = useRef<CompanionPeerConnection | null>(null);
+  const clientRef = useRef<SignalingClient | null>(null);
+  const controlChannelRef = useRef<RTCDataChannel | null>(null);
+  const redeemedOnceRef = useRef(false);
+
+  const teardownAll = useCallback(async () => {
+    if (controllerRef.current) {
+      await controllerRef.current.revoke();
+      controllerRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore stop errors.
+        }
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    pcRef.current?.close();
+    pcRef.current = null;
+    controlChannelRef.current = null;
+    clientRef.current?.leave();
+    clientRef.current = null;
+  }, []);
+
+  // Redeem single-use pairing token on mount (ZERO getUserMedia calls until user clicks Allow!).
+  useEffect(() => {
+    if (redeemedOnceRef.current) {
+      return;
+    }
+    redeemedOnceRef.current = true;
+
+    const parsed = parsePairingUrl(currentHref, currentOrigin);
+    if (!parsed.ok) {
+      setStage('invalid');
+      setErrorMessage(
+        parsed.reason === 'secret_in_query'
+          ? 'Pairing secrets are only allowed after the # fragment. Scan a fresh QR code from your laptop.'
+          : 'This pairing link is incomplete or invalid. Scan a fresh QR code from your laptop.'
+      );
+      return;
+    }
+
+    void (async () => {
+      try {
+        const result = await redeemCompanionPairing(parsed.roomCode, parsed.pairingSecret);
+        // Immediately scrub #pairingSecret from browser history after redemption.
+        scrubInviteFragment();
+        setRedeemed(result);
+        setStage('consent');
+      } catch (err) {
+        setStage('error');
+        if (err instanceof ApiError) {
+          if (err.code === 'companion_already_active') {
+            setErrorMessage('Another companion phone is already active in this study room.');
+          } else if (err.code === 'owner_not_connected') {
+            setErrorMessage('The room owner is no longer connected. Generate a new QR code.');
+          } else {
+            setErrorMessage('This pairing code has expired or was already used. Generate a new QR code.');
+          }
+        } else {
+          setErrorMessage('Could not verify pairing code. Check your connection and try again.');
+        }
+      }
+    })();
+  }, [currentHref, currentOrigin]);
+
+  // Safety: force torch OFF and pause camera when page is backgrounded.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && controllerRef.current) {
+        void controllerRef.current.handleVisibilityHidden().then((stateMsg) => {
+          setPaused(true);
+          setSettings(stateMsg.settings);
+          if (controlChannelRef.current?.readyState === 'open') {
+            controlChannelRef.current.send(JSON.stringify(stateMsg));
+          }
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  // Cleanup on unmount.
+  useEffect(() => {
+    return () => {
+      void teardownAll();
+    };
+  }, [teardownAll]);
+
+  const handleApproveAndStartCamera = useCallback(async () => {
+    if (!redeemed) {
+      return;
+    }
+    setErrorMessage(null);
+
+    if (!window.isSecureContext) {
+      setErrorMessage('Camera access requires HTTPS. Open the pairing link via https://.');
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      setErrorMessage('Camera API is unavailable in this browser. Open this link in Chrome or Safari.');
+      return;
+    }
+
+    let stream: MediaStream;
+    try {
+      try {
+        // Audio hard rule: video ONLY, audio: false (zero microphone, zero echo).
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+      } catch (constraintErr) {
+        const errName = constraintErr instanceof Error ? constraintErr.name : '';
+        if (errName === 'OverconstrainedError' || errName === 'TypeError') {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } else {
+          throw constraintErr;
+        }
+      }
+    } catch (err) {
+      const name = err instanceof Error ? err.name : 'PermissionError';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setErrorMessage(
+          'Camera permission was blocked. If you opened this inside an in-app browser, open it in Chrome or Safari and ensure Camera permission is allowed in site and phone settings.'
+        );
+      } else if (name === 'NotFoundError') {
+        setErrorMessage('No camera was found on this device.');
+      } else {
+        setErrorMessage('Could not start rear camera. Close other apps using the camera and try again.');
+      }
+      return;
+    }
+
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) {
+      setErrorMessage('Browser did not return a video track.');
+      return;
+    }
+
+    streamRef.current = stream;
+    const controller = new PhoneCameraController({
+      pairGen: redeemed.pairGen,
+      track: videoTrack as unknown as CameraTrackLike,
+    });
+    controllerRef.current = controller;
+    setSettings(controller.getSettingsSnapshot());
+    setStage('active');
+
+    // Attach local viewfinder preview (muted, video-only).
+    requestAnimationFrame(() => {
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+    });
+
+    const client = new SignalingClient({
+      roomCode: redeemed.roomCode,
+      sessionToken: '', // Companion uses single-use pairing ticket; fresh QR required if revoked.
+      callbacks: {
+        onConnectionStateChange: () => undefined,
+        onAuthenticated: () => {
+          const pc = new CompanionPeerConnection({
+            side: 'companion',
+            remotePeerId: redeemed.ownerPeerId,
+            callbacks: {
+              onSignalOffer: (to, sdp) => client.sendOffer(to, sdp),
+              onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
+              onSignalIce: (to, candidate) => client.sendIce(to, candidate),
+              onStateChange: (nextState) => setRtcState(nextState),
+              onControlChannel: (channel) => {
+                controlChannelRef.current = channel;
+                const sendCapabilities = () => {
+                  if (channel.readyState === 'open' && controllerRef.current) {
+                    channel.send(JSON.stringify(controllerRef.current.getCapabilitiesMessage()));
+                  }
+                };
+                channel.addEventListener('open', sendCapabilities);
+                channel.addEventListener('message', (event) => {
+                  if (typeof event.data !== 'string' || !controllerRef.current) {
+                    return;
+                  }
+                  void controllerRef.current.handleCommand(event.data).then((result) => {
+                    setSettings(result.settings);
+                    setLastCommandSummary(
+                      `${result.action}: ${result.status}${result.reason ? ` (${result.reason})` : ''}`
+                    );
+                    if (channel.readyState === 'open') {
+                      channel.send(JSON.stringify(result));
+                    }
+                  });
+                });
+                sendCapabilities();
+              },
+            },
+          });
+          pc.attachLocalVideoTrack(videoTrack, stream);
+          pcRef.current = pc;
+        },
+        onPresence: () => undefined,
+        onWakeAck: () => undefined,
+        onSignal: (signalMsg) => {
+          if (!pcRef.current || signalMsg.from !== redeemed.ownerPeerId) {
+            return;
+          }
+          if (signalMsg.type === 'offer') {
+            void pcRef.current.handleRemoteOffer(signalMsg.sdp);
+          } else if (signalMsg.type === 'ice') {
+            void pcRef.current.handleRemoteIce(signalMsg.candidate);
+          }
+        },
+        onCompanionRevoked: () => {
+          void teardownAll().then(() => {
+            setStage('revoked');
+          });
+        },
+        onError: (_code, message) => {
+          setErrorMessage(message);
+        },
+      },
+    });
+
+    clientRef.current = client;
+    client.connect(redeemed.wsTicket);
+  }, [redeemed, teardownAll]);
+
+  const handleTogglePause = useCallback(async () => {
+    if (!controllerRef.current) {
+      return;
+    }
+    const nextPaused = !paused;
+    const stateMsg = await controllerRef.current.setPaused(nextPaused);
+    setPaused(nextPaused);
+    setSettings(stateMsg.settings);
+    if (controlChannelRef.current?.readyState === 'open') {
+      controlChannelRef.current.send(JSON.stringify(stateMsg));
+    }
+  }, [paused]);
+
+  const handleRevoke = useCallback(async () => {
+    if (redeemed) {
+      clientRef.current?.sendCompanionRevoke(redeemed.pairGen);
+    }
+    await teardownAll();
+    setStage('revoked');
+  }, [redeemed, teardownAll]);
+
+  if (stage === 'redeeming') {
+    return (
+      <section className="card" data-testid="companion-redeeming">
+        <p className="eyebrow">Phone camera pairing</p>
+        <h1 className="hero-title">Verifying pairing link…</h1>
+        <p className="lead-text">Checking your single-use pairing code with the study room.</p>
+      </section>
+    );
+  }
+
+  if (stage === 'invalid' || stage === 'error') {
+    return (
+      <section className="card" data-testid="companion-error-view">
+        <p className="eyebrow">Phone camera pairing</p>
+        <h1 className="hero-title">Pairing code unavailable</h1>
+        <p className="lead-text" role="alert" data-testid="companion-error-message">
+          {errorMessage ?? 'This pairing link is invalid or expired.'}
+        </p>
+        <button type="button" className="btn btn-primary" onClick={onExit}>
+          Return to start screen
+        </button>
+      </section>
+    );
+  }
+
+  if (stage === 'revoked') {
+    return (
+      <section className="card" data-testid="companion-revoked-view">
+        <p className="eyebrow">Phone camera unpaired</p>
+        <h1 className="hero-title">Camera stopped &amp; unpaired</h1>
+        <p className="lead-text">
+          All video tracks have been stopped, torch forced off, and this pairing generation is
+          permanently revoked. Scan a new QR code from your laptop to pair again.
+        </p>
+        <button type="button" className="btn btn-primary" onClick={onExit}>
+          Done
+        </button>
+      </section>
+    );
+  }
+
+  if (stage === 'consent' && redeemed) {
+    return (
+      <section className="card" data-testid="companion-consent-view">
+        <p className="eyebrow">Private camera accessory · Room {redeemed.roomCode}</p>
+        <h1 className="hero-title" data-testid="companion-consent-heading">
+          Allow {redeemed.ownerNickname} to control this camera?
+        </h1>
+        <p className="lead-text">
+          This phone pairs privately with <strong>{redeemed.ownerNickname}</strong>&apos;s laptop
+          only. Video only — no microphone or speaker audio will be used, and classmates cannot see
+          this preview.
+        </p>
+
+        {errorMessage && (
+          <div className="feedback feedback-error" role="alert" data-testid="companion-camera-error">
+            {errorMessage}
+          </div>
+        )}
+
+        <div className="action-stack">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              void handleApproveAndStartCamera();
+            }}
+            data-testid="companion-approve-button"
+          >
+            Allow camera &amp; pair
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={onExit}
+            data-testid="companion-decline-button"
+          >
+            Decline
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="card" data-testid="companion-active-view">
+      <div className="room-header">
+        <div>
+          <p className="eyebrow">Paired phone camera · Room {redeemed?.roomCode}</p>
+          <h1 className="hero-title">Private to {redeemed?.ownerNickname}</h1>
+        </div>
+        <span
+          className={`badge ${paused ? 'badge-warning' : rtcState === 'connected' ? 'badge-success' : 'badge-neutral'}`}
+          data-testid="companion-status-badge"
+        >
+          {paused ? 'Paused' : `Link: ${rtcState}`}
+        </span>
+      </div>
+
+      <p className="panel-note">
+        Video only (no mic/speaker). Classmates cannot see this viewfinder.
+      </p>
+
+      <div className="viewfinder-box">
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          className={`viewfinder-video ${paused ? 'viewfinder-paused' : ''}`}
+          style={{ transform: `rotate(${settings.rotation}deg)` }}
+          data-testid="companion-local-video"
+        />
+      </div>
+
+      {lastCommandSummary && (
+        <p className="muted-text" data-testid="companion-last-command">
+          Last command: {lastCommandSummary}
+        </p>
+      )}
+
+      {errorMessage && (
+        <div className="feedback feedback-error" role="alert">
+          {errorMessage}
+        </div>
+      )}
+
+      <div className="action-row" style={{ marginTop: '0.85rem' }}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            void handleTogglePause();
+          }}
+          data-testid="companion-pause-button"
+        >
+          {paused ? 'Resume camera' : 'Pause camera'}
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
+            void handleRevoke();
+          }}
+          data-testid="companion-revoke-button"
+        >
+          Unpair / Revoke
+        </button>
+      </div>
+    </section>
+  );
+}

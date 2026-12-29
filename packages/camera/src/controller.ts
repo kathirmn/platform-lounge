@@ -1,0 +1,390 @@
+import {
+  BoundedReqIdSet,
+  PROTOCOL_VERSION,
+  parseCompanionCommand,
+  type CameraCapabilities,
+  type CameraRotationDegrees,
+  type CameraSettingsSnapshot,
+  type CompanionCapabilitiesMessage,
+  type CompanionCommandResultMessage,
+  type CompanionStateMessage,
+} from '@platform-lounge/protocol';
+import {
+  clampZoom,
+  readCameraCapabilities,
+  type CameraTrackLike,
+} from './capabilities.js';
+
+export interface PhoneCameraControllerOptions {
+  readonly pairGen: number;
+  readonly track: CameraTrackLike;
+  readonly onStateChange?: (stateMsg: CompanionStateMessage) => void;
+}
+
+/**
+ * Phone-side camera controller for Phase 3B.
+ *
+ * Enforces:
+ * - Strict pairGen matching and bounded seen-reqId deduplication (idempotent shutters)
+ * - Honest applied / unsupported / unconfirmed / failed command results
+ * - Torch forced OFF before pause, backgrounding (visibilitychange), or revocation
+ * - Video-only operation (never touches audio)
+ */
+export class PhoneCameraController {
+  public readonly pairGen: number;
+  public readonly capabilities: CameraCapabilities;
+
+  private readonly track: CameraTrackLike;
+  private readonly onStateChange?: (stateMsg: CompanionStateMessage) => void;
+  private readonly seenReqIds = new BoundedReqIdSet();
+
+  private rotation: CameraRotationDegrees = 0;
+  private paused = false;
+  private revoked = false;
+  private torchOn = false;
+
+  constructor(options: PhoneCameraControllerOptions) {
+    if (options.track.kind !== 'video') {
+      throw new Error('PhoneCameraController only accepts video tracks.');
+    }
+    this.pairGen = options.pairGen;
+    this.track = options.track;
+    this.capabilities = readCameraCapabilities(options.track);
+    this.onStateChange = options.onStateChange;
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public isRevoked(): boolean {
+    return this.revoked;
+  }
+
+  public getSettingsSnapshot(): CameraSettingsSnapshot {
+    let raw: { torch?: boolean; zoom?: number } = {};
+    try {
+      raw = this.track.getSettings?.() ?? {};
+    } catch {
+      raw = {};
+    }
+
+    return {
+      ...(this.capabilities.torch
+        ? { torch: typeof raw.torch === 'boolean' ? raw.torch : this.torchOn }
+        : {}),
+      ...(this.capabilities.zoom && typeof raw.zoom === 'number' ? { zoom: raw.zoom } : {}),
+      rotation: this.rotation,
+      paused: this.paused,
+    };
+  }
+
+  public getCapabilitiesMessage(): CompanionCapabilitiesMessage {
+    return {
+      v: PROTOCOL_VERSION,
+      type: 'capabilities',
+      pairGen: this.pairGen,
+      capabilities: this.capabilities,
+      settings: this.getSettingsSnapshot(),
+    };
+  }
+
+  public getStateMessage(): CompanionStateMessage {
+    return {
+      v: PROTOCOL_VERSION,
+      type: 'companion-state',
+      pairGen: this.pairGen,
+      paused: this.paused,
+      settings: this.getSettingsSnapshot(),
+    };
+  }
+
+  public async forceTorchOff(): Promise<void> {
+    this.torchOn = false;
+    if (!this.capabilities.torch || typeof this.track.applyConstraints !== 'function') {
+      return;
+    }
+    try {
+      await this.track.applyConstraints({ advanced: [{ torch: false }] });
+    } catch {
+      // Best-effort safety turn-off.
+    }
+  }
+
+  public async setPaused(nextPaused: boolean): Promise<CompanionStateMessage> {
+    if (this.revoked) {
+      return this.getStateMessage();
+    }
+    if (nextPaused) {
+      await this.forceTorchOff();
+      this.paused = true;
+      this.track.enabled = false;
+    } else {
+      this.paused = false;
+      this.track.enabled = true;
+    }
+    const msg = this.getStateMessage();
+    this.onStateChange?.(msg);
+    return msg;
+  }
+
+  /**
+   * Safety handler for `document.visibilityState === 'hidden'`:
+   * forces torch OFF and pauses camera capture immediately.
+   */
+  public async handleVisibilityHidden(): Promise<CompanionStateMessage> {
+    return this.setPaused(true);
+  }
+
+  public async revoke(): Promise<void> {
+    if (this.revoked) {
+      return;
+    }
+    this.revoked = true;
+    this.paused = true;
+    await this.forceTorchOff();
+    this.track.enabled = false;
+    try {
+      this.track.stop();
+    } catch {
+      // Ignore stop errors.
+    }
+    this.seenReqIds.clear();
+  }
+
+  public async handleCommand(raw: unknown): Promise<CompanionCommandResultMessage> {
+    const parsed = parseCompanionCommand(raw);
+    if (!parsed.ok) {
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: parsed.reqId ?? 'invalid',
+        pairGen: this.pairGen,
+        action: 'unknown',
+        status: 'failed',
+        settings: this.getSettingsSnapshot(),
+        reason: parsed.reason,
+      };
+    }
+
+    const cmd = parsed.command;
+
+    if (this.revoked) {
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: cmd.action,
+        status: 'failed',
+        settings: this.getSettingsSnapshot(),
+        reason: 'companion_revoked',
+      };
+    }
+
+    if (cmd.pairGen !== this.pairGen) {
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: cmd.action,
+        status: 'failed',
+        settings: this.getSettingsSnapshot(),
+        reason: 'stale_pair_gen',
+      };
+    }
+
+    if (this.seenReqIds.has(cmd.reqId)) {
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: cmd.action,
+        status: 'failed',
+        settings: this.getSettingsSnapshot(),
+        reason: 'duplicate_req_id',
+      };
+    }
+    this.seenReqIds.add(cmd.reqId);
+
+    if (this.paused) {
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: cmd.action,
+        status: 'failed',
+        settings: this.getSettingsSnapshot(),
+        reason: 'camera_paused',
+      };
+    }
+
+    switch (cmd.action) {
+      case 'setTorch': {
+        if (!this.capabilities.torch || typeof this.track.applyConstraints !== 'function') {
+          return {
+            v: PROTOCOL_VERSION,
+            type: 'command-result',
+            reqId: cmd.reqId,
+            pairGen: this.pairGen,
+            action: 'setTorch',
+            status: 'unsupported',
+            settings: this.getSettingsSnapshot(),
+            reason: 'torch_not_supported',
+          };
+        }
+        try {
+          await this.track.applyConstraints({ advanced: [{ torch: cmd.enabled }] });
+          const actual = this.track.getSettings?.().torch;
+          if (actual === cmd.enabled) {
+            this.torchOn = cmd.enabled;
+            return {
+              v: PROTOCOL_VERSION,
+              type: 'command-result',
+              reqId: cmd.reqId,
+              pairGen: this.pairGen,
+              action: 'setTorch',
+              status: 'applied',
+              settings: this.getSettingsSnapshot(),
+            };
+          }
+          if (actual === undefined) {
+            this.torchOn = cmd.enabled;
+            return {
+              v: PROTOCOL_VERSION,
+              type: 'command-result',
+              reqId: cmd.reqId,
+              pairGen: this.pairGen,
+              action: 'setTorch',
+              status: 'unconfirmed',
+              settings: this.getSettingsSnapshot(),
+              reason: 'torch_setting_unreported',
+            };
+          }
+          return {
+            v: PROTOCOL_VERSION,
+            type: 'command-result',
+            reqId: cmd.reqId,
+            pairGen: this.pairGen,
+            action: 'setTorch',
+            status: 'failed',
+            settings: this.getSettingsSnapshot(),
+            reason: 'torch_state_mismatch',
+          };
+        } catch {
+          return {
+            v: PROTOCOL_VERSION,
+            type: 'command-result',
+            reqId: cmd.reqId,
+            pairGen: this.pairGen,
+            action: 'setTorch',
+            status: 'failed',
+            settings: this.getSettingsSnapshot(),
+            reason: 'apply_constraints_failed',
+          };
+        }
+      }
+
+      case 'setZoom': {
+        if (!this.capabilities.zoom || typeof this.track.applyConstraints !== 'function') {
+          return {
+            v: PROTOCOL_VERSION,
+            type: 'command-result',
+            reqId: cmd.reqId,
+            pairGen: this.pairGen,
+            action: 'setZoom',
+            status: 'unsupported',
+            settings: this.getSettingsSnapshot(),
+            reason: 'zoom_not_supported',
+          };
+        }
+        const targetZoom = clampZoom(cmd.value, this.capabilities.zoom);
+        try {
+          await this.track.applyConstraints({ advanced: [{ zoom: targetZoom }] });
+          const actual = this.track.getSettings?.().zoom;
+          if (typeof actual === 'number') {
+            const tolerance = Math.max(this.capabilities.zoom.step, 0.15);
+            const matched = Math.abs(actual - targetZoom) <= tolerance;
+            return {
+              v: PROTOCOL_VERSION,
+              type: 'command-result',
+              reqId: cmd.reqId,
+              pairGen: this.pairGen,
+              action: 'setZoom',
+              status: matched ? 'applied' : 'unconfirmed',
+              settings: this.getSettingsSnapshot(),
+              ...(matched ? {} : { reason: 'zoom_value_adjusted' }),
+            };
+          }
+          return {
+            v: PROTOCOL_VERSION,
+            type: 'command-result',
+            reqId: cmd.reqId,
+            pairGen: this.pairGen,
+            action: 'setZoom',
+            status: 'unconfirmed',
+            settings: this.getSettingsSnapshot(),
+            reason: 'zoom_setting_unreported',
+          };
+        } catch {
+          return {
+            v: PROTOCOL_VERSION,
+            type: 'command-result',
+            reqId: cmd.reqId,
+            pairGen: this.pairGen,
+            action: 'setZoom',
+            status: 'failed',
+            settings: this.getSettingsSnapshot(),
+            reason: 'apply_constraints_failed',
+          };
+        }
+      }
+
+      case 'setRotation': {
+        this.rotation = cmd.degrees;
+        return {
+          v: PROTOCOL_VERSION,
+          type: 'command-result',
+          reqId: cmd.reqId,
+          pairGen: this.pairGen,
+          action: 'setRotation',
+          status: 'applied',
+          settings: this.getSettingsSnapshot(),
+        };
+      }
+
+      case 'shutter': {
+        if (this.track.readyState !== 'live' || !this.track.enabled) {
+          return {
+            v: PROTOCOL_VERSION,
+            type: 'command-result',
+            reqId: cmd.reqId,
+            pairGen: this.pairGen,
+            action: 'shutter',
+            status: 'failed',
+            settings: this.getSettingsSnapshot(),
+            reason: 'camera_not_live',
+          };
+        }
+        const settings = this.track.getSettings?.() ?? {};
+        return {
+          v: PROTOCOL_VERSION,
+          type: 'command-result',
+          reqId: cmd.reqId,
+          pairGen: this.pairGen,
+          action: 'shutter',
+          status: 'applied',
+          settings: this.getSettingsSnapshot(),
+          frameStub: {
+            width: typeof settings.width === 'number' ? settings.width : 0,
+            height: typeof settings.height === 'number' ? settings.height : 0,
+            timestamp: Date.now(),
+          },
+        };
+      }
+    }
+  }
+}

@@ -1,5 +1,7 @@
 import {
+  MAX_COMPANIONS_PER_ROOM,
   MAX_ROOM_PARTICIPANTS,
+  PAIRING_TTL_MS,
   PROTOCOL_VERSION,
   ROOM_TTL_MS,
   TICKET_TTL_MS,
@@ -7,6 +9,8 @@ import {
   isValidTicket,
   parseClientSignalingMessage,
   sanitizeNickname,
+  type CompanionPairResponse,
+  type CompanionRedeemResponse,
   type CreateRoomResponse,
   type ExchangeSessionResponse,
   type PeerInfo,
@@ -40,17 +44,40 @@ interface TicketRecord {
   readonly createdAt: number;
   readonly expiresAt: number;
   readonly consumed: boolean;
+  readonly ownerPeerId?: string;
+  readonly pairGen?: number;
 }
 
 interface SessionRecord {
   readonly peerId: string;
-  readonly role: PeerRole;
+  readonly role: 'host' | 'participant';
   readonly nickname: string;
   readonly roomCode: string;
   readonly sessionId: string;
   readonly sessionTokenHash: string;
   readonly createdAt: number;
   readonly expiresAt: number;
+}
+
+interface PairingTokenRecord {
+  readonly roomCode: string;
+  readonly ownerPeerId: string;
+  readonly ownerNickname: string;
+  readonly pairGen: number;
+  readonly tokenHash: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly redeemed: boolean;
+}
+
+interface CompanionRoomState {
+  readonly nextPairGen: number;
+  readonly revokedUpToGen: number;
+  readonly active: {
+    readonly companionPeerId: string;
+    readonly ownerPeerId: string;
+    readonly pairGen: number;
+  } | null;
 }
 
 export type SocketAttachment =
@@ -67,6 +94,8 @@ export type SocketAttachment =
       readonly roomCode: string;
       readonly sessionId: string;
       readonly connectedAt: number;
+      readonly ownerPeerId?: string;
+      readonly pairGen?: number;
     };
 
 interface RateLimitState {
@@ -75,8 +104,10 @@ interface RateLimitState {
 }
 
 const META_KEY = 'room:meta';
+const COMPANION_STATE_KEY = 'companion:state';
 const TICKET_PREFIX = 'ticket:';
 const SESSION_PREFIX = 'session:';
+const PAIR_PREFIX = 'pair:';
 const RATE_LIMIT_WINDOW_MS = 10_000;
 const RATE_LIMIT_MAX_MESSAGES = 60;
 
@@ -123,12 +154,13 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
 }
 
 /**
- * SQLite-backed Durable Object managing Phase 1 WebSocket signaling for a single room.
+ * SQLite-backed Durable Object managing Phase 1–3B WebSocket signaling for a single room.
  *
  * Uses the WebSocket Hibernation API exclusively:
  * - Accepts sockets via `this.ctx.acceptWebSocket(server)`
- * - Persists compact participant metadata via `ws.serializeAttachment(...)`
- * - Reconstructs the active roster from `this.ctx.getWebSockets()` + `ws.deserializeAttachment()`
+ * - Persists compact participant/companion metadata via `ws.serializeAttachment(...)`
+ * - Reconstructs the active student roster from `this.ctx.getWebSockets()` + `ws.deserializeAttachment()`
+ * - Enforces strict owner-only signaling boundary for paired phone companions (at most 1 per room)
  * - Auto-responds to `"ping"` with `"pong"` without waking hibernated instances
  * - Uses zero `setInterval` or periodic JS timers
  */
@@ -150,7 +182,7 @@ export class RoomDurableObject {
       this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     }
 
-    // Reconstruct active roster from accepted hibernated sockets on wake.
+    // Reconstruct active student roster from accepted hibernated sockets on wake.
     this.rebuildRosterFromSockets();
   }
 
@@ -167,7 +199,7 @@ export class RoomDurableObject {
     this.activePeers.clear();
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = readAttachment(ws);
-      if (attachment?.authenticated) {
+      if (attachment?.authenticated && attachment.role !== 'companion') {
         this.activePeers.set(attachment.peerId, {
           peerId: attachment.peerId,
           role: attachment.role,
@@ -195,12 +227,32 @@ export class RoomDurableObject {
     return result;
   }
 
+  private getStudentSockets() {
+    return this.getAuthenticatedSockets().filter(({ attachment }) => attachment.role !== 'companion');
+  }
+
+  private getCompanionSockets() {
+    return this.getAuthenticatedSockets().filter(({ attachment }) => attachment.role === 'companion');
+  }
+
+  private async getCompanionState(): Promise<CompanionRoomState> {
+    const stored = await this.ctx.storage.get<CompanionRoomState>(COMPANION_STATE_KEY);
+    return (
+      stored ?? {
+        nextPairGen: 1,
+        revokedUpToGen: 0,
+        active: null,
+      }
+    );
+  }
+
   private broadcastPresence(roomCode: string): void {
-    const authenticated = this.getAuthenticatedSockets();
-    const peers: PeerInfo[] = authenticated
+    // Only students appear in room presence — companions are private to their owner.
+    const students = this.getStudentSockets();
+    const peers: PeerInfo[] = students
       .map(({ attachment }) => ({
         peerId: attachment.peerId,
-        role: attachment.role,
+        role: attachment.role as 'host' | 'participant',
         nickname: attachment.nickname,
         connectedAt: attachment.connectedAt,
       }))
@@ -218,7 +270,7 @@ export class RoomDurableObject {
       peers,
     };
 
-    for (const { ws } of authenticated) {
+    for (const { ws } of students) {
       sendJson(ws, frame);
     }
   }
@@ -230,7 +282,7 @@ export class RoomDurableObject {
       roomCode,
       peerId,
     };
-    for (const { ws } of this.getAuthenticatedSockets()) {
+    for (const { ws } of this.getStudentSockets()) {
       if (ws !== exclude) {
         sendJson(ws, frame);
       }
@@ -269,7 +321,7 @@ export class RoomDurableObject {
 
   private async issueSessionAndTicket(params: {
     peerId: string;
-    role: PeerRole;
+    role: 'host' | 'participant';
     nickname: string;
     roomCode: string;
     roomExpiresAt: number;
@@ -314,6 +366,49 @@ export class RoomDurableObject {
     return { wsTicket, sessionToken };
   }
 
+  private async revokeActiveCompanion(
+    roomCode: string,
+    targetPairGen: number,
+    reason: string
+  ): Promise<void> {
+    const state = await this.getCompanionState();
+    const active = state.active;
+    const nextState: CompanionRoomState = {
+      nextPairGen: Math.max(state.nextPairGen, targetPairGen + 1),
+      revokedUpToGen: Math.max(state.revokedUpToGen, targetPairGen),
+      active: active && active.pairGen <= targetPairGen ? null : active,
+    };
+    await this.ctx.storage.put(COMPANION_STATE_KEY, nextState);
+
+    const revokeMsg: ServerSignalingMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'companion-revoked',
+      roomCode,
+      pairGen: targetPairGen,
+      reason,
+    };
+
+    const ownerPeerId = active?.ownerPeerId;
+    for (const { ws, attachment } of this.getAuthenticatedSockets()) {
+      if (attachment.role === 'companion' && (attachment.pairGen ?? 0) <= targetPairGen) {
+        sendJson(ws, revokeMsg);
+        this.supersededSockets.add(ws);
+        ws.serializeAttachment({
+          authenticated: false,
+          roomCode,
+          connectedAt: attachment.connectedAt,
+        });
+        try {
+          ws.close(4010, 'Companion revoked');
+        } catch {
+          // Ignore close errors.
+        }
+      } else if (ownerPeerId && attachment.peerId === ownerPeerId) {
+        sendJson(ws, revokeMsg);
+      }
+    }
+  }
+
   public async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const now = Date.now();
@@ -328,6 +423,14 @@ export class RoomDurableObject {
 
     if (request.method === 'POST' && url.pathname === '/internal/reconnect') {
       return this.handleReconnect(request, now);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/internal/companion/pair') {
+      return this.handleCompanionPair(request, now);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/internal/companion/redeem') {
+      return this.handleCompanionRedeem(request, now);
     }
 
     if (request.method === 'GET' && url.pathname === '/internal/ws') {
@@ -416,7 +519,7 @@ export class RoomDurableObject {
       return jsonResponse({ error: 'invalid_invite' }, 403);
     }
 
-    const activeCount = this.getAuthenticatedSockets().length;
+    const activeCount = this.getStudentSockets().length;
     if (activeCount >= MAX_ROOM_PARTICIPANTS) {
       return jsonResponse({ error: 'room_full' }, 409);
     }
@@ -474,7 +577,7 @@ export class RoomDurableObject {
       return jsonResponse({ error: 'invalid_session' }, 403);
     }
 
-    const otherActiveCount = this.getAuthenticatedSockets().filter(
+    const otherActiveCount = this.getStudentSockets().filter(
       ({ attachment }) => attachment.peerId !== record.peerId
     ).length;
     if (otherActiveCount >= MAX_ROOM_PARTICIPANTS) {
@@ -498,6 +601,162 @@ export class RoomDurableObject {
       role: record.role,
       nickname: record.nickname,
       wsTicket,
+    };
+
+    return jsonResponse(response, 200);
+  }
+
+  private async handleCompanionPair(request: Request, now: number): Promise<Response> {
+    const meta = await this.expireRoomIfNeeded(now);
+    if (!meta) {
+      return jsonResponse({ error: 'room_not_found_or_expired' }, 404);
+    }
+
+    let body: { sessionToken?: unknown };
+    try {
+      body = (await request.json()) as { sessionToken?: unknown };
+    } catch {
+      return jsonResponse({ error: 'invalid_json' }, 400);
+    }
+
+    if (!isValidTicket(body.sessionToken) || body.sessionToken.length < 24) {
+      return jsonResponse({ error: 'invalid_session' }, 403);
+    }
+
+    const sessionHash = await sha256Hex(body.sessionToken);
+    const session = await this.ctx.storage.get<SessionRecord>(`${SESSION_PREFIX}${sessionHash}`);
+    if (
+      !session ||
+      !constantTimeEqual(sessionHash, session.sessionTokenHash) ||
+      session.roomCode !== meta.roomCode ||
+      now >= session.expiresAt
+    ) {
+      return jsonResponse({ error: 'invalid_session' }, 403);
+    }
+
+    // Enforce at most 1 active companion per room in the pilot.
+    const liveCompanions = this.getCompanionSockets();
+    if (liveCompanions.length >= MAX_COMPANIONS_PER_ROOM) {
+      return jsonResponse({ error: 'companion_already_active' }, 409);
+    }
+
+    const compState = await this.getCompanionState();
+    const pairGen = compState.nextPairGen;
+    const pairingSecret = generateSecretToken(24); // 192 bits >= 128-bit requirement
+    const tokenHash = await sha256Hex(pairingSecret);
+    const expiresAt = Math.min(now + PAIRING_TTL_MS, meta.expiresAt);
+
+    const record: PairingTokenRecord = {
+      roomCode: meta.roomCode,
+      ownerPeerId: session.peerId,
+      ownerNickname: session.nickname,
+      pairGen,
+      tokenHash,
+      createdAt: now,
+      expiresAt,
+      redeemed: false,
+    };
+
+    await this.ctx.storage.put(`${PAIR_PREFIX}${tokenHash}`, record);
+    await this.ctx.storage.put(COMPANION_STATE_KEY, {
+      ...compState,
+      nextPairGen: pairGen + 1,
+    } satisfies CompanionRoomState);
+
+    const response: CompanionPairResponse = {
+      roomCode: meta.roomCode,
+      ownerPeerId: session.peerId,
+      pairGen,
+      pairingSecret,
+      expiresAt,
+    };
+
+    return jsonResponse(response, 201);
+  }
+
+  private async handleCompanionRedeem(request: Request, now: number): Promise<Response> {
+    const meta = await this.expireRoomIfNeeded(now);
+    if (!meta) {
+      return jsonResponse({ error: 'room_not_found_or_expired' }, 404);
+    }
+
+    let body: { pairingSecret?: unknown };
+    try {
+      body = (await request.json()) as { pairingSecret?: unknown };
+    } catch {
+      return jsonResponse({ error: 'invalid_json' }, 400);
+    }
+
+    if (
+      typeof body.pairingSecret !== 'string' ||
+      !isValidFragmentSecret(body.pairingSecret) ||
+      body.pairingSecret.length < 22
+    ) {
+      return jsonResponse({ error: 'invalid_or_expired_pairing' }, 403);
+    }
+
+    const tokenHash = await sha256Hex(body.pairingSecret);
+    const key = `${PAIR_PREFIX}${tokenHash}`;
+    const record = await this.ctx.storage.get<PairingTokenRecord>(key);
+
+    if (
+      !record ||
+      !constantTimeEqual(tokenHash, record.tokenHash) ||
+      record.redeemed ||
+      record.roomCode !== meta.roomCode ||
+      now >= record.expiresAt
+    ) {
+      return jsonResponse({ error: 'invalid_or_expired_pairing' }, 403);
+    }
+
+    const compState = await this.getCompanionState();
+    if (record.pairGen <= compState.revokedUpToGen) {
+      return jsonResponse({ error: 'invalid_or_expired_pairing' }, 403);
+    }
+
+    if (this.getCompanionSockets().length >= MAX_COMPANIONS_PER_ROOM) {
+      return jsonResponse({ error: 'companion_already_active' }, 409);
+    }
+
+    const ownerConnected = this.getStudentSockets().some(
+      ({ attachment }) => attachment.peerId === record.ownerPeerId
+    );
+    if (!ownerConnected) {
+      return jsonResponse({ error: 'owner_not_connected' }, 404);
+    }
+
+    // Atomic single-use redemption persisted to DO storage.
+    await this.ctx.storage.put(key, {
+      ...record,
+      redeemed: true,
+    } satisfies PairingTokenRecord);
+
+    const companionPeerId = generatePeerId();
+    const wsTicket = generateSecretToken(24);
+    const ticketHash = await sha256Hex(wsTicket);
+
+    const ticketRecord: TicketRecord = {
+      peerId: companionPeerId,
+      role: 'companion',
+      nickname: `${record.ownerNickname}'s phone`,
+      roomCode: meta.roomCode,
+      sessionId: generateSecretToken(12),
+      createdAt: now,
+      expiresAt: Math.min(now + TICKET_TTL_MS, meta.expiresAt),
+      consumed: false,
+      ownerPeerId: record.ownerPeerId,
+      pairGen: record.pairGen,
+    };
+    await this.ctx.storage.put(`${TICKET_PREFIX}${ticketHash}`, ticketRecord);
+
+    const response: CompanionRedeemResponse = {
+      roomCode: meta.roomCode,
+      ownerPeerId: record.ownerPeerId,
+      ownerNickname: record.ownerNickname,
+      companionPeerId,
+      pairGen: record.pairGen,
+      wsTicket,
+      expiresAt: meta.expiresAt,
     };
 
     return jsonResponse(response, 200);
@@ -618,8 +877,87 @@ export class RoomDurableObject {
         return;
       }
 
-      const authenticatedSockets = this.getAuthenticatedSockets();
-      const otherPeersCount = authenticatedSockets.filter(
+      if (record.role === 'companion') {
+        const compState = await this.getCompanionState();
+        if (
+          !record.ownerPeerId ||
+          !record.pairGen ||
+          record.pairGen <= compState.revokedUpToGen
+        ) {
+          sendError(ws, 'stale_pair_gen', 'This pairing generation has been revoked.');
+          try {
+            ws.close(4010, 'Stale pairing generation');
+          } catch {
+            // Ignore close errors.
+          }
+          return;
+        }
+        if (this.getCompanionSockets().length >= MAX_COMPANIONS_PER_ROOM) {
+          sendError(ws, 'room_full', 'Only one active companion camera is allowed per room.');
+          try {
+            ws.close(4008, 'Companion limit reached');
+          } catch {
+            // Ignore close errors.
+          }
+          return;
+        }
+
+        await this.ctx.storage.put(ticketKey, { ...record, consumed: true });
+        await this.ctx.storage.put(COMPANION_STATE_KEY, {
+          ...compState,
+          active: {
+            companionPeerId: record.peerId,
+            ownerPeerId: record.ownerPeerId,
+            pairGen: record.pairGen,
+          },
+        } satisfies CompanionRoomState);
+
+        const nextAttachment: SocketAttachment = {
+          authenticated: true,
+          peerId: record.peerId,
+          role: 'companion',
+          nickname: record.nickname,
+          roomCode: record.roomCode,
+          sessionId: record.sessionId,
+          connectedAt: now,
+          ownerPeerId: record.ownerPeerId,
+          pairGen: record.pairGen,
+        };
+        ws.serializeAttachment(nextAttachment);
+
+        sendJson(ws, {
+          v: PROTOCOL_VERSION,
+          type: 'authenticated',
+          roomCode: record.roomCode,
+          peerId: record.peerId,
+          role: 'companion',
+          nickname: record.nickname,
+          doInstanceId: this.doInstanceId,
+          expiresAt: meta.expiresAt,
+          ownerPeerId: record.ownerPeerId,
+          pairGen: record.pairGen,
+        });
+
+        // Notify ONLY the bound owner socket — never classmates.
+        const ownerSocket = this.getStudentSockets().find(
+          ({ attachment: a }) => a.peerId === record.ownerPeerId
+        );
+        if (ownerSocket) {
+          sendJson(ownerSocket.ws, {
+            v: PROTOCOL_VERSION,
+            type: 'companion-paired',
+            roomCode: record.roomCode,
+            companionPeerId: record.peerId,
+            ownerPeerId: record.ownerPeerId,
+            pairGen: record.pairGen,
+          });
+        }
+        return;
+      }
+
+      // Standard student authentication
+      const studentSockets = this.getStudentSockets();
+      const otherPeersCount = studentSockets.filter(
         ({ attachment: a }) => a.peerId !== record.peerId
       ).length;
       if (otherPeersCount >= MAX_ROOM_PARTICIPANTS) {
@@ -639,7 +977,7 @@ export class RoomDurableObject {
       });
 
       // If this peer is reconnecting while an older socket is still open, close the stale socket.
-      for (const existing of authenticatedSockets) {
+      for (const existing of studentSockets) {
         if (existing.attachment.peerId === record.peerId && existing.ws !== ws) {
           this.supersededSockets.add(existing.ws);
           try {
@@ -689,7 +1027,7 @@ export class RoomDurableObject {
       }
 
       case 'wake-probe': {
-        const rosterCount = this.getAuthenticatedSockets().length;
+        const rosterCount = this.getStudentSockets().length;
         sendJson(ws, {
           v: PROTOCOL_VERSION,
           type: 'wake-ack',
@@ -700,10 +1038,36 @@ export class RoomDurableObject {
         return;
       }
 
+      case 'companion-revoke': {
+        const compState = await this.getCompanionState();
+        const active = compState.active;
+        const isCompanionSelf =
+          attachment.role === 'companion' && attachment.pairGen === msg.pairGen;
+        const isBoundOwner =
+          attachment.role !== 'companion' &&
+          active !== null &&
+          active.ownerPeerId === attachment.peerId &&
+          active.pairGen === msg.pairGen;
+
+        if (!isCompanionSelf && !isBoundOwner) {
+          sendError(
+            ws,
+            'unauthorized_companion_target',
+            'Only the paired owner or companion device may revoke this pairing.'
+          );
+          return;
+        }
+
+        await this.revokeActiveCompanion(attachment.roomCode, msg.pairGen, 'revoked_by_user');
+        return;
+      }
+
       case 'leave': {
         const peerId = attachment.peerId;
         const roomCode = attachment.roomCode;
-        // Mark unauthenticated before closing so presence excludes this socket immediately.
+        const wasCompanion = attachment.role === 'companion';
+        const pairGen = attachment.pairGen;
+
         ws.serializeAttachment({
           authenticated: false,
           roomCode,
@@ -715,6 +1079,18 @@ export class RoomDurableObject {
         } catch {
           // Ignore close errors.
         }
+
+        if (wasCompanion && pairGen) {
+          await this.revokeActiveCompanion(roomCode, pairGen, 'companion_left');
+          return;
+        }
+
+        // If the leaving student owned an active companion, revoke it immediately.
+        const compState = await this.getCompanionState();
+        if (compState.active?.ownerPeerId === peerId) {
+          await this.revokeActiveCompanion(roomCode, compState.active.pairGen, 'owner_left');
+        }
+
         this.broadcastPeerLeft(roomCode, peerId, ws);
         this.broadcastPresence(roomCode);
         await this.cleanupIfEmpty(true);
@@ -729,6 +1105,28 @@ export class RoomDurableObject {
           return;
         }
 
+        const compState = await this.getCompanionState();
+
+        // Companion sender may ONLY signal its bound owner with an active non-revoked pairGen.
+        if (attachment.role === 'companion') {
+          if (
+            !attachment.pairGen ||
+            attachment.pairGen <= compState.revokedUpToGen ||
+            compState.active?.pairGen !== attachment.pairGen
+          ) {
+            sendError(ws, 'stale_pair_gen', 'Companion pairing generation is no longer active.');
+            return;
+          }
+          if (msg.to !== attachment.ownerPeerId) {
+            sendError(
+              ws,
+              'unauthorized_companion_target',
+              'Companion may only signal its paired owner.'
+            );
+            return;
+          }
+        }
+
         const target = this.getAuthenticatedSockets().find(
           ({ attachment: candidate }) =>
             candidate.peerId === msg.to && candidate.roomCode === attachment.roomCode
@@ -737,6 +1135,26 @@ export class RoomDurableObject {
         if (!target) {
           sendError(ws, 'peer_not_found', 'Target peer is not connected in this room.');
           return;
+        }
+
+        // Non-owner classmates MUST NOT signal or control another student's companion.
+        if (target.attachment.role === 'companion') {
+          if (attachment.peerId !== target.attachment.ownerPeerId) {
+            sendError(
+              ws,
+              'unauthorized_companion_target',
+              'Only the paired owner may signal this companion camera.'
+            );
+            return;
+          }
+          if (
+            !target.attachment.pairGen ||
+            target.attachment.pairGen <= compState.revokedUpToGen ||
+            compState.active?.pairGen !== target.attachment.pairGen
+          ) {
+            sendError(ws, 'stale_pair_gen', 'Companion pairing generation is no longer active.');
+            return;
+          }
         }
 
         if (msg.type === 'ice') {
@@ -780,12 +1198,25 @@ export class RoomDurableObject {
       return;
     }
 
-    // Demote attachment so remaining sockets see an accurate roster immediately.
     ws.serializeAttachment({
       authenticated: false,
       roomCode: attachment.roomCode,
       connectedAt: attachment.connectedAt,
     });
+
+    if (attachment.role === 'companion' && attachment.pairGen) {
+      await this.revokeActiveCompanion(attachment.roomCode, attachment.pairGen, 'disconnected');
+      return;
+    }
+
+    const compState = await this.getCompanionState();
+    if (compState.active?.ownerPeerId === attachment.peerId) {
+      await this.revokeActiveCompanion(
+        attachment.roomCode,
+        compState.active.pairGen,
+        'owner_disconnected'
+      );
+    }
 
     this.broadcastPeerLeft(attachment.roomCode, attachment.peerId, ws);
     this.broadcastPresence(attachment.roomCode);
@@ -793,7 +1224,7 @@ export class RoomDurableObject {
   }
 
   private async cleanupIfEmpty(explicitLeave: boolean): Promise<void> {
-    const remaining = this.getAuthenticatedSockets().length;
+    const remaining = this.getStudentSockets().length;
     if (remaining > 0) {
       return;
     }

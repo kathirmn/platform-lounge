@@ -11,3 +11,10 @@ export {
   type StudyPeerConnectionCallbacks,
   type StudyPeerConnectionOptions,
 } from './peerConnection.js';
+
+export {
+  CompanionPeerConnection,
+  type CompanionLinkSide,
+  type CompanionPeerConnectionCallbacks,
+  type CompanionPeerConnectionOptions,
+} from './companionConnection.js';

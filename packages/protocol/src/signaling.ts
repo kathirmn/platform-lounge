@@ -10,11 +10,11 @@ export const TICKET_TTL_MS = 2 * 60 * 1000;
 export const MIN_INVITE_SECRET_BYTES = 16;
 export const MAX_NICKNAME_LENGTH = 32;
 
-export type PeerRole = 'host' | 'participant';
+export type PeerRole = 'host' | 'participant' | 'companion';
 
 export interface PeerInfo {
   readonly peerId: string;
-  readonly role: PeerRole;
+  readonly role: 'host' | 'participant';
   readonly nickname: string;
   readonly connectedAt: number;
 }
@@ -69,13 +69,21 @@ export interface ClientWakeProbeMessage {
   readonly roomCode: string;
 }
 
+export interface ClientCompanionRevokeMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'companion-revoke';
+  readonly roomCode: string;
+  readonly pairGen: number;
+}
+
 export type ClientSignalingMessage =
   | ClientAuthMessage
   | ClientOfferMessage
   | ClientAnswerMessage
   | ClientIceMessage
   | ClientLeaveMessage
-  | ClientWakeProbeMessage;
+  | ClientWakeProbeMessage
+  | ClientCompanionRevokeMessage;
 
 export type SignalingErrorCode =
   | 'binary_not_allowed'
@@ -93,6 +101,8 @@ export type SignalingErrorCode =
   | 'room_full'
   | 'wrong_room'
   | 'peer_not_found'
+  | 'unauthorized_companion_target'
+  | 'stale_pair_gen'
   | 'rate_limited';
 
 export interface ServerAuthenticatedMessage {
@@ -104,6 +114,8 @@ export interface ServerAuthenticatedMessage {
   readonly nickname: string;
   readonly doInstanceId: string;
   readonly expiresAt: number;
+  readonly ownerPeerId?: string;
+  readonly pairGen?: number;
 }
 
 export interface ServerPresenceMessage {
@@ -155,6 +167,23 @@ export interface ServerWakeAckMessage {
   readonly rosterCount: number;
 }
 
+export interface ServerCompanionPairedMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'companion-paired';
+  readonly roomCode: string;
+  readonly companionPeerId: string;
+  readonly ownerPeerId: string;
+  readonly pairGen: number;
+}
+
+export interface ServerCompanionRevokedMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'companion-revoked';
+  readonly roomCode: string;
+  readonly pairGen: number;
+  readonly reason: string;
+}
+
 export interface ServerErrorMessage {
   readonly v: typeof PROTOCOL_VERSION;
   readonly type: 'error';
@@ -170,6 +199,8 @@ export type ServerSignalingMessage =
   | ServerIceMessage
   | ServerPeerLeftMessage
   | ServerWakeAckMessage
+  | ServerCompanionPairedMessage
+  | ServerCompanionRevokedMessage
   | ServerErrorMessage;
 
 export interface CreateRoomResponse {
@@ -230,6 +261,7 @@ const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> 
   ice: new Set(['v', 'type', 'roomCode', 'to', 'candidate']),
   leave: new Set(['v', 'type', 'roomCode']),
   'wake-probe': new Set(['v', 'type', 'roomCode']),
+  'companion-revoke': new Set(['v', 'type', 'roomCode', 'pairGen']),
 };
 
 const ALLOWED_ICE_KEYS = new Set([
@@ -345,7 +377,8 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
     parsed.type !== 'answer' &&
     parsed.type !== 'ice' &&
     parsed.type !== 'leave' &&
-    parsed.type !== 'wake-probe'
+    parsed.type !== 'wake-probe' &&
+    parsed.type !== 'companion-revoke'
   ) {
     return {
       ok: false,
@@ -421,6 +454,29 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
           roomCode,
         },
       };
+
+    case 'companion-revoke': {
+      if (
+        typeof parsed.pairGen !== 'number' ||
+        !Number.isInteger(parsed.pairGen) ||
+        parsed.pairGen < 1
+      ) {
+        return {
+          ok: false,
+          code: 'invalid_field',
+          message: 'Invalid pairing generation.',
+        };
+      }
+      return {
+        ok: true,
+        message: {
+          v: PROTOCOL_VERSION,
+          type: 'companion-revoke',
+          roomCode,
+          pairGen: parsed.pairGen,
+        },
+      };
+    }
 
     case 'offer':
     case 'answer': {
@@ -568,6 +624,8 @@ export function parseServerSignalingMessage(raw: string): ServerSignalingMessage
     case 'ice':
     case 'peer-left':
     case 'wake-ack':
+    case 'companion-paired':
+    case 'companion-revoked':
     case 'error':
       return parsed as unknown as ServerSignalingMessage;
     default:

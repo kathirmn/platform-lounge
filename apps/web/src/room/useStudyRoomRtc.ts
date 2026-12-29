@@ -303,27 +303,47 @@ export function useStudyRoomRtc({
   /**
    * Explicitly requests microphone ONLY on user click, preferring mono Opus 24–40 kbps
    * with echoCancellation, noiseSuppression, and autoGainControl.
+   * Falls back to `{ audio: true, video: false }` if a mobile browser rejects specific constraints.
    */
   const toggleMic = useCallback(async () => {
     setMicError(null);
 
     if (!localAudioTrackRef.current) {
+      if (!window.isSecureContext) {
+        setMicError(
+          'Microphone access requires an HTTPS connection. Open this room via its https:// link.'
+        );
+        return;
+      }
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
         setMicError(
-          'Microphone capture is unavailable in this browser. Open the invite link in Chrome or Safari.'
+          'Microphone capture is unavailable in this browser. Copy the invite link and open it in Chrome or Safari.'
         );
         return;
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-          },
-          video: false,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+              channelCount: { ideal: 1 },
+            },
+            video: false,
+          });
+        } catch (constraintErr) {
+          const errName = constraintErr instanceof Error ? constraintErr.name : '';
+          if (errName === 'OverconstrainedError' || errName === 'TypeError') {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: false,
+            });
+          } else {
+            throw constraintErr;
+          }
+        }
         const track = stream.getAudioTracks()[0] ?? null;
         if (!track) {
           setMicError('No microphone audio track was returned by the browser.');
@@ -342,11 +362,29 @@ export function useStudyRoomRtc({
       } catch (err) {
         const name = err instanceof Error ? err.name : 'PermissionError';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-          setMicError(
-            'Microphone permission was denied. Tap the lock or site-settings icon in your address bar to allow microphone access, then click Unmute again.'
-          );
+          let permState: string | null = null;
+          try {
+            const status = await navigator.permissions?.query({
+              name: 'microphone' as PermissionName,
+            });
+            permState = status?.state ?? null;
+          } catch {
+            // Permissions API unavailable on some browsers (e.g. Safari).
+          }
+
+          if (permState === 'denied') {
+            setMicError(
+              'Microphone is currently blocked for this site (the browser will not re-prompt automatically). Tap the tune/lock icon in the address bar → Permissions → allow Microphone, then tap Unmute again.'
+            );
+          } else {
+            setMicError(
+              'The browser blocked microphone access without showing a prompt. If you opened this inside a messaging app (like WhatsApp), open the link in Chrome or Safari. Otherwise, check that Chrome/Safari has Microphone permission enabled in your phone’s system Settings.'
+            );
+          }
         } else if (name === 'NotFoundError') {
           setMicError('No microphone device was found on this device.');
+        } else if (name === 'NotReadableError' || name === 'AbortError') {
+          setMicError('Microphone is busy in another app. Close the other call/recorder and try again.');
         } else {
           setMicError('Could not start microphone capture. Check your browser audio settings.');
         }

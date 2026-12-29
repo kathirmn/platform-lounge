@@ -8,8 +8,15 @@ import {
   type PeerInfo,
   type PeerRole,
 } from '@platform-lounge/protocol';
+import { CompanionPeerConnection } from '@platform-lounge/rtc';
+import { CompanionView } from './companion/CompanionView';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
+import { copyTextWithFallback } from './lib/clipboard';
 import { detectInAppBrowser } from './lib/inAppBrowser';
+import {
+  OwnerCompanionPanel,
+  type ActiveCompanionHandle,
+} from './room/OwnerCompanionPanel';
 import { RoomMediaPanel } from './room/RoomMediaPanel';
 import { useStudyRoomRtc } from './room/useStudyRoomRtc';
 import {
@@ -32,6 +39,8 @@ interface ActiveRoomSession {
   readonly peerId: string;
   readonly role: PeerRole;
   readonly nickname: string;
+  /** Kept in memory only for reconnect and companion pairing; never logged or put in URLs. */
+  readonly sessionToken: string;
   /** Kept in memory only for the host to copy/share; never placed in query params or logs. */
   readonly inviteUrl: string | null;
   readonly expiresAt: number;
@@ -123,6 +132,9 @@ export function App({ userAgentOverride }: AppProps) {
   const [signalingError, setSignalingError] = useState<string | null>(null);
 
   const clientRef = useRef<SignalingClient | null>(null);
+  const companionPcRef = useRef<CompanionPeerConnection | null>(null);
+  const companionPeerIdRef = useRef<string | null>(null);
+  const [activeCompanion, setActiveCompanion] = useState<ActiveCompanionHandle | null>(null);
   const incomingSignalRef = useRef<
     ((msg: Extract<import('@platform-lounge/protocol').ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>) => void) | null
   >(null);
@@ -138,6 +150,13 @@ export function App({ userAgentOverride }: AppProps) {
     incomingSignalRef.current = rtc.handleIncomingSignal;
   }, [rtc.handleIncomingSignal]);
 
+  const closeCompanionLink = useCallback(() => {
+    companionPcRef.current?.close();
+    companionPcRef.current = null;
+    companionPeerIdRef.current = null;
+    setActiveCompanion(null);
+  }, []);
+
   const syncLocation = useCallback(() => {
     setLocationState(getRouteLocation());
     setCopyStatus('idle');
@@ -152,9 +171,11 @@ export function App({ userAgentOverride }: AppProps) {
     };
   }, [syncLocation]);
 
-  // Clean up WebSocket on unmount.
+  // Clean up WebSocket & companion PC on unmount.
   useEffect(() => {
     return () => {
+      companionPcRef.current?.close();
+      companionPcRef.current = null;
       clientRef.current?.leave();
       clientRef.current = null;
     };
@@ -163,6 +184,7 @@ export function App({ userAgentOverride }: AppProps) {
   const userAgent = userAgentOverride ?? navigator.userAgent;
   const inAppDetection = useMemo(() => detectInAppBrowser(userAgent), [userAgent]);
 
+  const isPairPath = locationState.pathname.startsWith('/pair');
   const isRoomPath = locationState.pathname.startsWith('/room');
   const parsedInvite: ParsedInvite | null = useMemo(() => {
     if (!isRoomPath) {
@@ -190,6 +212,7 @@ export function App({ userAgentOverride }: AppProps) {
       expiresAt: number;
       inviteUrl: string | null;
     }) => {
+      closeCompanionLink();
       clientRef.current?.leave();
       setSignalingError(null);
       setLastWakeInfo(null);
@@ -201,6 +224,7 @@ export function App({ userAgentOverride }: AppProps) {
         peerId: params.peerId,
         role: params.role,
         nickname: params.nickname,
+        sessionToken: params.sessionToken,
         inviteUrl: params.inviteUrl,
         expiresAt: params.expiresAt,
       });
@@ -227,7 +251,57 @@ export function App({ userAgentOverride }: AppProps) {
               checkedAt: new Date().toLocaleTimeString(),
             });
           },
+          onCompanionPaired: (info) => {
+            closeCompanionLink();
+            companionPeerIdRef.current = info.companionPeerId;
+            const cpc = new CompanionPeerConnection({
+              side: 'owner',
+              remotePeerId: info.companionPeerId,
+              callbacks: {
+                onSignalOffer: (to, sdp) => client.sendOffer(to, sdp),
+                onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
+                onSignalIce: (to, candidate) => client.sendIce(to, candidate),
+                onStateChange: (nextState) => {
+                  setActiveCompanion((prev) =>
+                    prev && prev.pairGen === info.pairGen ? { ...prev, rtcState: nextState } : prev
+                  );
+                },
+                onRemoteVideoStream: (stream) => {
+                  setActiveCompanion((prev) =>
+                    prev && prev.pairGen === info.pairGen ? { ...prev, remoteStream: stream } : prev
+                  );
+                },
+                onControlChannel: (channel) => {
+                  setActiveCompanion((prev) =>
+                    prev && prev.pairGen === info.pairGen
+                      ? { ...prev, controlChannel: channel }
+                      : prev
+                  );
+                },
+              },
+            });
+            companionPcRef.current = cpc;
+            setActiveCompanion({
+              companionPeerId: info.companionPeerId,
+              pairGen: info.pairGen,
+              rtcState: cpc.getState(),
+              remoteStream: null,
+              controlChannel: cpc.getControlChannel(),
+            });
+            void cpc.startOffer();
+          },
+          onCompanionRevoked: () => {
+            closeCompanionLink();
+          },
           onSignal: (signalMsg) => {
+            if (companionPeerIdRef.current && signalMsg.from === companionPeerIdRef.current) {
+              if (signalMsg.type === 'answer') {
+                void companionPcRef.current?.handleRemoteAnswer(signalMsg.sdp);
+              } else if (signalMsg.type === 'ice') {
+                void companionPcRef.current?.handleRemoteIce(signalMsg.candidate);
+              }
+              return;
+            }
             incomingSignalRef.current?.(signalMsg);
           },
           onError: (_code, message) => {
@@ -239,7 +313,15 @@ export function App({ userAgentOverride }: AppProps) {
       clientRef.current = client;
       client.connect(params.wsTicket);
     },
-    []
+    [closeCompanionLink]
+  );
+
+  const handleRevokeCompanion = useCallback(
+    (pairGen: number) => {
+      clientRef.current?.sendCompanionRevoke(pairGen);
+      closeCompanionLink();
+    },
+    [closeCompanionLink]
   );
 
   const handleStartStudyRoom = useCallback(async () => {
@@ -313,6 +395,7 @@ export function App({ userAgentOverride }: AppProps) {
   }, [guestNickname, parsedInvite, startSignalingSession, syncLocation]);
 
   const handleLeaveRoom = useCallback(() => {
+    closeCompanionLink();
     clientRef.current?.leave();
     clientRef.current = null;
     setActiveSession(null);
@@ -323,7 +406,7 @@ export function App({ userAgentOverride }: AppProps) {
     setActionError(null);
     setConnectionState('disconnected');
     navigateTo('/');
-  }, [navigateTo]);
+  }, [closeCompanionLink, navigateTo]);
 
   const handleWakeProbe = useCallback(() => {
     setSignalingError(null);
@@ -347,15 +430,10 @@ export function App({ userAgentOverride }: AppProps) {
   const handleCopyInvite = useCallback(async () => {
     // Copy host's in-memory invite URL when in an active room, or current href on invite preview.
     const urlToCopy = activeSession?.inviteUrl ?? window.location.href;
-    try {
-      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-        setCopyStatus('denied');
-        setShowPermissionHelp(true);
-        return;
-      }
-      await navigator.clipboard.writeText(urlToCopy);
+    const copied = await copyTextWithFallback(urlToCopy);
+    if (copied) {
       setCopyStatus('copied');
-    } catch {
+    } else {
       setCopyStatus('denied');
       setShowPermissionHelp(true);
     }
@@ -367,7 +445,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 2 Voice &amp; Pages</span>
+          <span className="phase-pill">Phase 3A–3B Companion</span>
         </div>
       </header>
 
@@ -375,7 +453,13 @@ export function App({ userAgentOverride }: AppProps) {
         {!bannerDismissed && inAppDetection.isInApp && (
           <InAppBrowserBanner
             detection={inAppDetection}
-            copyLabel={isRoomPath || activeSession?.inviteUrl ? 'Copy invite' : 'Copy page link'}
+            copyLabel={
+              isPairPath
+                ? 'Copy pairing link'
+                : isRoomPath || activeSession?.inviteUrl
+                  ? 'Copy invite'
+                  : 'Copy page link'
+            }
             copyStatus={copyStatus}
             onCopyInvite={() => {
               void handleCopyInvite();
@@ -384,7 +468,13 @@ export function App({ userAgentOverride }: AppProps) {
           />
         )}
 
-        {activeSession ? (
+        {isPairPath ? (
+          <CompanionView
+            currentHref={locationState.href}
+            currentOrigin={locationState.origin}
+            onExit={handleBackToLanding}
+          />
+        ) : activeSession ? (
           <section
             className="card"
             aria-labelledby="live-room-heading"
@@ -473,6 +563,13 @@ export function App({ userAgentOverride }: AppProps) {
               onRetryTransfer={(pageId, peerId) => {
                 void rtc.retryTransfer(pageId, peerId);
               }}
+            />
+
+            <OwnerCompanionPanel
+              roomCode={activeSession.roomCode}
+              sessionToken={activeSession.sessionToken}
+              activeCompanion={activeCompanion}
+              onRevokeCompanion={handleRevokeCompanion}
             />
 
             <section className="roster-box" aria-labelledby="roster-heading">

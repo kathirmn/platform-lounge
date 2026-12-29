@@ -1,6 +1,8 @@
 import {
   PROTOCOL_VERSION,
   parseServerSignalingMessage,
+  type CompanionPairResponse,
+  type CompanionRedeemResponse,
   type CreateRoomResponse,
   type ExchangeSessionResponse,
   type IceCandidatePayload,
@@ -26,10 +28,23 @@ export interface SignalingCallbacks {
     nickname: string;
     doInstanceId: string;
     expiresAt: number;
+    ownerPeerId?: string;
+    pairGen?: number;
   }): void;
   onPresence(peers: readonly PeerInfo[]): void;
   onWakeAck(info: { doInstanceId: string; rosterCount: number }): void;
   onSignal?(message: Extract<ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>): void;
+  onCompanionPaired?(info: {
+    roomCode: string;
+    companionPeerId: string;
+    ownerPeerId: string;
+    pairGen: number;
+  }): void;
+  onCompanionRevoked?(info: {
+    roomCode: string;
+    pairGen: number;
+    reason: string;
+  }): void;
   onError(code: SignalingErrorCode | 'network_error', message: string): void;
 }
 
@@ -85,6 +100,30 @@ export async function requestReconnectTicket(
     body: JSON.stringify({ sessionToken }),
   });
   return parseJsonOrThrow<ReconnectSessionResponse>(response);
+}
+
+export async function requestCompanionPair(
+  roomCode: string,
+  sessionToken: string
+): Promise<CompanionPairResponse> {
+  const response = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/companion/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionToken }),
+  });
+  return parseJsonOrThrow<CompanionPairResponse>(response);
+}
+
+export async function redeemCompanionPairing(
+  roomCode: string,
+  pairingSecret: string
+): Promise<CompanionRedeemResponse> {
+  const response = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/companion/redeem`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pairingSecret }),
+  });
+  return parseJsonOrThrow<CompanionRedeemResponse>(response);
 }
 
 function buildWebSocketUrl(roomCode: string): string {
@@ -166,6 +205,8 @@ export class SignalingClient {
             nickname: msg.nickname,
             doInstanceId: msg.doInstanceId,
             expiresAt: msg.expiresAt,
+            ownerPeerId: msg.ownerPeerId,
+            pairGen: msg.pairGen,
           });
           break;
         case 'presence':
@@ -175,6 +216,21 @@ export class SignalingClient {
           this.callbacks.onWakeAck({
             doInstanceId: msg.doInstanceId,
             rosterCount: msg.rosterCount,
+          });
+          break;
+        case 'companion-paired':
+          this.callbacks.onCompanionPaired?.({
+            roomCode: msg.roomCode,
+            companionPeerId: msg.companionPeerId,
+            ownerPeerId: msg.ownerPeerId,
+            pairGen: msg.pairGen,
+          });
+          break;
+        case 'companion-revoked':
+          this.callbacks.onCompanionRevoked?.({
+            roomCode: msg.roomCode,
+            pairGen: msg.pairGen,
+            reason: msg.reason,
           });
           break;
         case 'offer':
@@ -196,13 +252,15 @@ export class SignalingClient {
       }
       this.socket = null;
 
-      // Terminal closes: intentional leave, room expired, invalid ticket, or room full.
+      // Terminal closes: intentional leave, room expired, invalid ticket, room full, companion revoked, or no reconnect sessionToken.
       if (
         this.intentionalClose ||
+        !this.sessionToken ||
         event.code === 1000 ||
         event.code === 4001 ||
         event.code === 4003 ||
-        event.code === 4008
+        event.code === 4008 ||
+        event.code === 4010
       ) {
         this.callbacks.onConnectionStateChange('disconnected');
         return;
@@ -266,6 +324,21 @@ export class SignalingClient {
         v: PROTOCOL_VERSION,
         type: 'wake-probe',
         roomCode: this.roomCode,
+      })
+    );
+    return true;
+  }
+
+  public sendCompanionRevoke(pairGen: number): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'companion-revoke',
+        roomCode: this.roomCode,
+        pairGen,
       })
     );
     return true;

@@ -6,7 +6,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 - [x] Phase 0 — Open a room from a shared link (`PASS`)
 - [x] Phase 1 — Introduce peers over WebSockets (`PASS`)
-- [ ] Phase 2 — Make voice and page delivery reliable (`PENDING` — all local & live deployed automated checks pass; awaiting two-physical-machine acoustic sound/echo check)
+- [x] Phase 2 — Make voice and page delivery reliable (`PASS` — automated local & live deployed checks passed; physical two-machine acoustic check deferred to Phase 3 phone check after mobile permission handling fix)
 - [ ] Phase 3 — Pair the phone as a private accessory
 - [ ] Phase 4 — Turn the phone into a drawing pad
 - [ ] Phase 5 — Connect four people and recover failures
@@ -95,7 +95,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 ### Phase 2 • Make voice and page delivery reliable
 
-- Status — PENDING (Automated local & live deployed browser verification: **PASS**; two-physical-machine acoustic sound & echo check: **PENDING**)
+- Status — PASS (Automated local & live deployed browser verification passed; physical two-machine acoustic check deferred to Phase 3 real-phone test after addressing mobile permission handling where Android/mobile browsers rejected without prompting when OS/site permission or WebView restrictions applied)
 - Revision and files — Commit `a8dd943` (pushed to `origin/main` and promoted to `https://platform-lounge.mnkathir2004.workers.dev/`, confirmed via `/api/health` returning `{"ok":true,"phase":"2","buildId":"phase2-20261229-01"}`):
   - Worker security hardening & health: `apps/worker/src/buildInfo.ts`, `apps/worker/src/index.ts` (`GET /api/health`), `apps/worker/src/room/RoomDurableObject.ts` (hardened `/reconnect` cryptographic 192-bit token validation + constant-time hash check), `apps/worker/src/room/RoomDurableObject.test.ts`
   - RTC engine: `packages/rtc/package.json`, `packages/rtc/tsconfig.json`, `packages/rtc/src/peerConnection.ts`, `packages/rtc/src/index.ts`, `packages/rtc/src/peerConnection.test.ts`

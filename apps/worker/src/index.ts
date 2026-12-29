@@ -13,6 +13,8 @@ export interface Env {
 const API_ROOM_SESSION_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/session$/;
 const API_ROOM_RECONNECT_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/reconnect$/;
 const API_ROOM_WS_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/ws$/;
+const API_COMPANION_PAIR_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/companion\/pair$/;
+const API_COMPANION_REDEEM_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/companion\/redeem$/;
 
 function apiJson(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -46,11 +48,12 @@ function withPrivacyHeaders(response: Response): Response {
 }
 
 /**
- * Phase 2 Cloudflare Worker entrypoint.
+ * Phase 3A–3B Cloudflare Worker entrypoint.
  *
- * Routes `/api/health` and `/api/rooms*` to per-room SQLite-backed Durable Objects
- * for WebSocket signaling, and serves built SPA static assets for all other routes.
- * Never logs invite secrets, tickets, or raw client IP addresses.
+ * Routes `/api/health` and `/api/rooms*` (including companion pairing/redemption)
+ * to per-room SQLite-backed Durable Objects for WebSocket signaling, and serves
+ * built SPA static assets for all other routes.
+ * Never logs invite/pairing secrets, tickets, or raw client IP addresses.
  */
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -65,8 +68,12 @@ export default {
         });
       }
 
-      // Reject any attempt to pass invite secrets or tickets via URL query params.
-      if (hasQuerySecret(url) || url.searchParams.has('ticket')) {
+      // Reject any attempt to pass invite/pairing secrets or tickets via URL query params.
+      if (
+        hasQuerySecret(url) ||
+        url.searchParams.has('ticket') ||
+        url.searchParams.has('pairingSecret')
+      ) {
         return apiError('secret_in_query_forbidden', 400);
       }
 
@@ -118,6 +125,36 @@ export default {
         }
         const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
         const response = await stub.fetch('https://room.internal/internal/reconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: request.body,
+        });
+        return withPrivacyHeaders(response);
+      }
+
+      const pairMatch = API_COMPANION_PAIR_RE.exec(url.pathname);
+      if (pairMatch && request.method === 'POST') {
+        const roomCode = (pairMatch[1] ?? '').toUpperCase();
+        if (!isValidRoomCode(roomCode)) {
+          return apiError('invalid_room_code', 400);
+        }
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        const response = await stub.fetch('https://room.internal/internal/companion/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: request.body,
+        });
+        return withPrivacyHeaders(response);
+      }
+
+      const redeemMatch = API_COMPANION_REDEEM_RE.exec(url.pathname);
+      if (redeemMatch && request.method === 'POST') {
+        const roomCode = (redeemMatch[1] ?? '').toUpperCase();
+        if (!isValidRoomCode(roomCode)) {
+          return apiError('invalid_room_code', 400);
+        }
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        const response = await stub.fetch('https://room.internal/internal/companion/redeem', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: request.body,
