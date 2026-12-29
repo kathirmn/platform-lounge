@@ -9,7 +9,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [x] Phase 2 — Make voice and page delivery reliable (`PASS` — automated local & live deployed checks passed; physical two-machine acoustic check deferred to Phase 3 phone check after mobile permission handling fix)
 - [ ] Phase 3 — Pair the phone as a private accessory (`PENDING` — 3A–3D local & live deployed automated checks pass; awaiting single combined physical phone + laptop check)
 - [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
-- [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5B local & live deployed automated checks pass; awaiting physical 4-device Wi-Fi/hotspot check; 5C–5D not started)
+- [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5D local & live deployed automated checks pass; awaiting real-device 5G+ ↔ Wi-Fi TURN recovery and the physical 4-device Wi-Fi check)
 - [ ] Phase 6 — Scan a set of pages and pilot the app
 - [ ] Phase 7 — Expand only after repeat use
 
@@ -330,3 +330,38 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Earlier phase regressions — None remaining. Phase 0–4D tests pass locally.
 - Missing evidence — PENDING: physical 4-device check. Join four real devices on one Wi-Fi network and share a page, ink and voice across all six links. Move one device to a hotspot and confirm its label stops claiming a local link and it either recovers or shows an actionable failure. Record devices, browsers and results. Without TURN, some cross-network links may not connect.
 - Rollback and next selectable step — Revert `2600fa3` to restore build `phase5ab-20261229-01`, or also `git revert -m 1 92baec5` to remove Phase 5A–5B. Next selectable step is Phase 5C, only on explicit selection. Phase 5C and 5D were not started.
+
+### Phase 5C–5D • Per-pair TURN fallback & budget guard
+
+- Status — PENDING solely for real-device 5G+ ↔ Wi-Fi TURN recovery and the physical 4-device Wi-Fi check. Automated local and live deployed checks: PASS. Relays are **off** in production (`turnConfigured: false`) until the owner configures them.
+- Revision and files — `eac574ef59b7ec42261bb440de025e0db702928d` on `main`, build `phase5cd-20261229-01`. New: `apps/worker/src/budget`, `apps/worker/src/turn`, `packages/rtc/src/turnRecovery.ts`, `apps/web/src/room/RelayStatus.tsx`, `tests/e2e/phase5cd.spec.ts` and unit tests. Changed: signaling protocol, `RoomDurableObject`, both connection classes, room and companion UI, `wrangler.jsonc` (migration `v2` appended, `v1` untouched), `.dev.vars.example`, `playwright.config.ts`.
+- Baseline recheck before starting — clean `main` at `01cb1ec`; live health returned `5A-5B`; live `phase5ab.spec.ts` exit `0` (1/1); `npm run test` exit `0` (79/79). The Phase 5A–5B entry above already existed.
+- Actual commands and exit codes (run serially) —
+  - `npm run lint` → `0`; `npm run typecheck` → `0`; `npm run build` → `0`
+  - `npm run test` → `0` (113/113 tests, 22 files)
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` → `0` (`ROOMS`, `BUDGET`, `ASSETS`)
+  - `npx playwright test --workers=1` → `0` (16/16, Phase 0–5D)
+  - `git push origin main` → `0`; Cloudflare Workers build succeeded
+  - `curl -fsS https://platform-lounge.mnkathir2004.workers.dev/api/health` → `0`: `{"ok":true,"phase":"5C-5D","buildId":"phase5cd-20261229-01","turnConfigured":false}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase5ab.spec.ts tests/e2e/phase5cd.spec.ts --workers=1` → `0` (3 passed, 2 mock-relay tests skipped by design; no metered grants used)
+  - Repeats: `--repeat-each=3` on the two relay tests exited `1`. The blocked-pair test passed 3/3. The spent-budget test passed once, then failed twice because its server allows one grant in total and the first run had spent it. Run three times on fresh servers it passed 3/3. Do not use `--repeat-each` or retries on that test.
+- Device, OS, browser and network — Ubuntu 24.04.5, Node `v22.23.4`, Wrangler `4.177.0`, Playwright `1.66.1` Chromium 161, one machine on Wi-Fi with fake media devices. Not a real multi-device result.
+- Expected outcome and observed result —
+  - Four students and a phone connected with zero relay requests or credentials, checked past the 8-second window, locally and live.
+  - One blocked student pair, then the blocked owner–phone link, each requested a relay and recovered. Only the two endpoints of each received credentials. The other five student links never left `connected` and were never reconfigured or restarted.
+  - Budget: 100 concurrent requests with 5 grants left issued exactly 5. The 750/850/900 GB thresholds, stale, missing and inconsistent meter denial, rate limits, UTC month rollover and the off switch are unit tested.
+  - With the budget spent, a denied renewal and a denied new pair showed an explanation and **Retry direct**. Live links and the shared page stayed, and Retry direct reconnected without a relay.
+- What the relay tests do not prove — mock credentials point at loopback and no TURN server was contacted. The test blocks remote candidates until relay servers are configured, media then flows directly, and the relay candidate type in `getStats()` is simulated. Requests, authorization, budgeting, delivery, `setConfiguration` and ICE restart are real. Cloudflare's credential API was exercised only through a fake `fetch`.
+- Privacy and failure-path checks — The ledger accepts only SHA-256 keys plus counters and times. Mock credentials were absent from the DOM, URL, storage, console and exported PDF. Live home and room pages had zero console errors and `0px` overflow at `1280×800` and `390×844`.
+- Decisions and risks —
+  - `TURN_*` vars are read from the dashboard and `keep_vars` stops a deploy from undoing the off switch. Unset means off, `enforced` and 100 grants.
+  - `enforced` mode denies every grant today because no usage feed calls the meter yet. A pilot needs `TURN_METER_MODE=pilot-grant-cap`, which limits credentials, not bytes, so it is **not** a spend cap.
+  - Each outstanding grant is assumed to add 2 GB of unreported use. That is an estimate.
+  - Rooms have a server-side `auto`/`direct-only` field defaulting to `auto`. There is no UI for it.
+- Earlier phase regressions — None. The companion button is now **Retry direct** (was **Retry link**), so one selector in `phase3ab.spec.ts` changed.
+- Missing evidence — PENDING, real devices:
+  1. Create a Cloudflare Realtime TURN key. Set `CF_TURN_TOKEN_ID` and `CF_TURN_API_TOKEN` (the key's own secret) as Worker secrets, and `TURN_ENABLED=true`, `TURN_METER_MODE=pilot-grant-cap` and a low `TURN_MAX_GRANTS_PER_PERIOD` in the dashboard. Confirm health shows `turnConfigured: true`.
+  2. Pair a phone on 5G+ with a laptop on Wi-Fi. If the direct route fails, expect a relay request within about 8 seconds, then **Live** with **Relayed** and its disclosure on both screens. Capture a page and check Retry direct.
+  3. Run the 4-device Wi-Fi check from the Phase 5A–5B entry and confirm no link is relayed.
+  4. Set `TURN_ENABLED=false` afterwards unless the pilot continues.
+- Rollback and next selectable step — Fastest: set `TURN_ENABLED=false`. Code: revert the changes in `eac574e` but keep the `v2` migration and an exported `BudgetDurableObject` class, because Cloudflare rejects a deploy that drops a class without a delete migration. Phase 6 was not started and needs explicit selection.
