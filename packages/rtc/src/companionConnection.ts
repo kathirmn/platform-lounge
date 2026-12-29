@@ -1,3 +1,5 @@
+import { monitorLink } from './monitor.js';
+import { adaptPreview, type LinkSample } from './lanTurbo.js';
 import {
   COMPANION_CONTROL_CHANNEL_LABEL,
   COMPANION_TRANSFER_CHANNEL_LABEL,
@@ -15,6 +17,7 @@ export interface CompanionDiagnostics {
 
 export interface CompanionPeerConnectionCallbacks {
   onDiagnostics?(states: CompanionDiagnostics): void;
+  onSample?(sample: LinkSample): void;
   onSignalOffer(remotePeerId: string, sdp: string): void;
   onSignalAnswer(remotePeerId: string, sdp: string): void;
   onSignalIce(remotePeerId: string, candidate: IceCandidatePayload): void;
@@ -52,6 +55,8 @@ export class CompanionPeerConnection {
   private transferChannel: RTCDataChannel | null = null;
   private videoSender: RTCRtpSender | null = null;
   private state: PeerConnectionState = 'idle';
+  private adapt?: (sample: LinkSample) => void;
+  private stopMonitor?: () => void;
   private closed = false;
   private operations = Promise.resolve();
   private waitingForAnswer = false;
@@ -73,6 +78,16 @@ export class CompanionPeerConnection {
       options.peerConnectionFactory ?? ((cfg: RTCConfiguration) => new RTCPeerConnection(cfg));
     this.pc = factory(config);
     this.bindEvents();
+    if (options.callbacks.onSample) {
+      this.stopMonitor = monitorLink(this.pc, (sample) => {
+        options.callbacks.onSample?.(sample);
+        this.adapt?.(sample);
+        if (this.side === 'owner' && this.controlChannel?.readyState === 'open' &&
+            (sample.freeze || (sample.loss ?? 0) > 0.03)) {
+          this.controlChannel.send('preview-pressure');
+        }
+      });
+    }
 
     if (this.side === 'owner') {
       // Receive video only from companion — zero audio.
@@ -97,6 +112,10 @@ export class CompanionPeerConnection {
     return this.state;
   }
 
+  public reportPreviewPressure(): void {
+    this.adapt?.({ route: 'unverified', freeze: true });
+  }
+
   public getControlChannel(): RTCDataChannel | null {
     return this.controlChannel;
   }
@@ -116,6 +135,8 @@ export class CompanionPeerConnection {
     if (track.kind !== 'video') {
       throw new Error('CompanionPeerConnection forbids audio tracks.');
     }
+    if ('contentHint' in track) track.contentHint = 'detail';
+    this.adapt = adaptPreview(track);
     this.videoSender = this.pc.addTrack(track, stream);
   }
 
@@ -234,6 +255,7 @@ export class CompanionPeerConnection {
       return;
     }
     this.closed = true;
+    this.stopMonitor?.();
     clearTimeout(this.deadline);
     this.pendingIce.length = 0;
     try {

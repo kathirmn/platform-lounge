@@ -119,7 +119,9 @@ test.describe('Phase 1 live WebSocket signaling', () => {
         };
 
         const openAuthed = async (ticket: string) => {
-          const ws = new WebSocket(`ws://127.0.0.1:8787/api/rooms/${code}/ws`);
+          const endpoint = new URL(`/api/rooms/${code}/ws`, location.origin);
+          endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const ws = new WebSocket(endpoint);
           const queue: Array<Record<string, unknown>> = [];
           const waiters: Array<(msg: Record<string, unknown>) => void> = [];
 

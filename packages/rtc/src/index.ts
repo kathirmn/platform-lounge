@@ -19,3 +19,7 @@ export {
   type CompanionPeerConnectionCallbacks,
   type CompanionPeerConnectionOptions,
 } from './companionConnection.js';
+
+export { studentNeighbors, DeliveryLedger } from './mesh/index.js';
+export { allLocal, classifyRoute, type Route } from './routeClassifier.js';
+export { previewConstraints, type LinkSample } from './lanTurbo.js';

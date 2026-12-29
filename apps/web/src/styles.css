@@ -975,3 +975,14 @@ body {
     grid-template-columns: repeat(3, 1fr);
   }
 }
+
+.friend-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 400;
+}
+.roster-item, .recipient-row, .room-header { flex-wrap: wrap; }
+.roster-name, .recipient-row > span { min-width: 0; overflow-wrap: anywhere; }

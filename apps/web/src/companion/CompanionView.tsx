@@ -19,7 +19,8 @@ import {
   type CompanionRedeemResponse,
 } from '@platform-lounge/protocol';
 import { CompanionLinkBadge, CompanionLinkDetails } from './CompanionLinkStatus';
-import { CompanionPeerConnection, type CompanionDiagnostics, type PeerConnectionState } from '@platform-lounge/rtc';
+import { RouteBadge } from '../room/RouteBadge';
+import { previewConstraints, type Route, CompanionPeerConnection, type CompanionDiagnostics, type PeerConnectionState } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { StudyCanvas } from '../canvas/StudyCanvas';
 import {
@@ -46,6 +47,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
   const [stage, setStage] = useState<CompanionStage>('redeeming');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [redeemed, setRedeemed] = useState<CompanionRedeemResponse | null>(null);
+  const [route, setRoute] = useState<Route>('unverified');
   const [diagnostics, setDiagnostics] = useState<CompanionDiagnostics | null>(null);
   const [rtcState, setRtcState] = useState<PeerConnectionState>('idle');
   const [paused, setPaused] = useState(false);
@@ -246,7 +248,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       try {
         // Audio hard rule: video ONLY, audio: false (zero microphone, zero echo).
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: { facingMode: { ideal: 'environment' }, ...previewConstraints(720) },
           audio: false,
         });
       } catch (constraintErr) {
@@ -310,6 +312,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               onSignalIce: (to, candidate) => client.sendIce(to, candidate),
               onStateChange: setRtcState,
               onDiagnostics: setDiagnostics,
+              onSample: (sample) => setRoute(sample.route),
               onTransferChannel: (channel) => {
                 transferSessionRef.current?.destroy();
                 const syncTransferOpen = () => setTransferReady(channel.readyState === 'open');
@@ -351,6 +354,10 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
                 channel.addEventListener('open', sendCapabilities);
                 channel.addEventListener('message', (event) => {
                   if (typeof event.data !== 'string' || !controllerRef.current) {
+                    return;
+                  }
+                  if (event.data === 'preview-pressure') {
+                    pcRef.current?.reportPreviewPressure();
                     return;
                   }
                   // Handle Phase 4B ink sync from owner laptop.
@@ -728,6 +735,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
         </span>
         <CompanionLinkBadge state={rtcState} />
       </div>
+      <RouteBadge route={rtcState === 'connected' ? route : undefined} />
       <CompanionLinkDetails
         state={rtcState}
         diagnostics={diagnostics}

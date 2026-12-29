@@ -20,7 +20,8 @@ import {
   type CompanionMode,
 } from '@platform-lounge/protocol';
 import { CompanionLinkBadge, CompanionLinkDetails } from '../companion/CompanionLinkStatus';
-import type { CompanionDiagnostics, PeerConnectionState } from '@platform-lounge/rtc';
+import { RouteBadge } from './RouteBadge';
+import type { Route, CompanionDiagnostics, PeerConnectionState } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { copyTextWithFallback } from '../lib/clipboard';
 import { ApiError, requestCompanionPair } from '../signaling/client';
@@ -30,6 +31,7 @@ import type { ActiveSharedPageView } from './useStudyRoomRtc';
 export interface ActiveCompanionHandle {
   readonly companionPeerId: string;
   readonly pairGen: number;
+  readonly route: Route;
   readonly diagnostics: CompanionDiagnostics;
   readonly retry: () => void;
   readonly rtcState: PeerConnectionState;
@@ -482,6 +484,7 @@ export function OwnerCompanionPanel({
         </>
       ) : (
         <div data-testid="owner-companion-preview">
+          <RouteBadge route={activeCompanion.rtcState === 'connected' ? activeCompanion.route : undefined} />
           <CompanionLinkDetails
             state={activeCompanion.rtcState}
             diagnostics={activeCompanion.diagnostics}

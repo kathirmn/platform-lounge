@@ -7,6 +7,7 @@ import {
   parseBlindPinMessage,
   parseInkMessage,
   validateAndStampCompanionStroke,
+  type BlindAnswerMessage,
   type BlindPinRoundState,
   type CompanionPointerMessage,
   type CompanionStrokeCommitMessage,
@@ -17,8 +18,12 @@ import {
   type RemotePointerState,
   type SharedPageMeta,
 } from '@platform-lounge/ink';
-import type { PeerInfo, ServerSignalingMessage } from '@platform-lounge/protocol';
+import { MAX_ROOM_PARTICIPANTS, type PeerInfo, type ServerSignalingMessage } from '@platform-lounge/protocol';
 import {
+  allLocal,
+  DeliveryLedger,
+  studentNeighbors,
+  type Route,
   StudyPeerConnection,
   type PeerConnectionState,
 } from '@platform-lounge/rtc';
@@ -71,6 +76,7 @@ export interface ActiveSharedPageView {
 }
 
 export interface UseStudyRoomRtcOptions {
+  readonly companionRoute: Route | null;
   readonly roomCode: string | null;
   readonly activePeerId: string | null;
   readonly isHost: boolean;
@@ -127,6 +133,7 @@ async function decodeImageDimensions(blob: Blob): Promise<{ width: number; heigh
 
 export function useStudyRoomRtc({
   roomCode,
+  companionRoute,
   activePeerId,
   isHost,
   localNickname,
@@ -142,7 +149,10 @@ export function useStudyRoomRtc({
   const [peerStates, setPeerStates] = useState<Record<string, PeerConnectionState>>({});
   const [channelOpenByPeer, setChannelOpenByPeer] = useState<Record<string, boolean>>({});
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
-  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [routes, setRoutes] = useState<Record<string, Route>>({});
+  const [votes, setVotes] = useState<Record<string, number>>({});
+  const ledger = useRef(new DeliveryLedger());
+  const earlyAnswers = useRef(new Map<string, BlindAnswerMessage>());
 
   const [outboundTransfers, setOutboundTransfers] = useState<readonly OutboundTransferView[]>([]);
   const [receivedPages, setReceivedPages] = useState<readonly ReceivedPageView[]>([]);
@@ -167,6 +177,8 @@ export function useStudyRoomRtc({
   const transfersRef = useRef<Map<string, PageTransferSession>>(new Map());
   const inkChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const pointerChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
+  // Reliable ink can arrive while the still is decoding or awaiting a targeted retry.
+  const pendingInk = useRef<InkPageStore>(new InkPageStore());
   const inkStoreRef = useRef<InkPageStore>(new InkPageStore());
   const blindPinStoreRef = useRef<BlindPinStore>(new BlindPinStore());
   const activePeerIdRef = useRef<string | null>(activePeerId);
@@ -192,6 +204,35 @@ export function useStudyRoomRtc({
   const objectUrlsRef = useRef<string[]>([]);
   const prevSigStateRef = useRef<ConnectionState>(signalingConnectionState);
 
+  // Each participant knows only their incident edges. Share a short-lived aggregate
+  // over reliable WebRTC, never the candidate addresses or accessory identity.
+  const friends = peers.filter((p) => p.peerId !== activePeerId);
+  const rosterKey = peers.map((p) => p.peerId).sort().join(',');
+  const localEdges = allLocal([
+    ...friends.map(({ peerId }) => peerStates[peerId] === 'connected' ? routes[peerId] : undefined),
+    ...(companionRoute ? [companionRoute] : []),
+  ]);
+  const roomLocal = localEdges && friends.every(({ peerId }) =>
+    (votes[peerId] ?? 0) > performance.now()
+  );
+
+  useEffect(() => {
+    if (!activePeerId || !rosterKey) return;
+    const publish = () => {
+      for (const channel of inkChannelsRef.current.values()) {
+        if (channel.readyState === 'open') channel.send(localEdges ? 'local:' + rosterKey : 'nonlocal');
+      }
+      setVotes((prev) => {
+        const valid = Object.entries(prev).filter(([, expires]) => expires > performance.now());
+        return valid.length === Object.keys(prev).length ? prev : Object.fromEntries(valid);
+      });
+    };
+    publish();
+    if (!localEdges) return;
+    const id = setInterval(publish, 2000);
+    return () => clearInterval(id);
+  }, [localEdges, rosterKey, activePeerId]);
+
   const roomEpoch = roomCode ?? 'room';
 
   useEffect(() => {
@@ -200,6 +241,7 @@ export function useStudyRoomRtc({
       nextMap.set(peer.peerId, peer);
     }
     peersMapRef.current = nextMap;
+    setVotes({});
   }, [peers]);
 
   const syncInkStateFromStore = useCallback(() => {
@@ -215,14 +257,22 @@ export function useStudyRoomRtc({
 
   const activateSharedPage = useCallback(
     (next: ActiveSharedPageView) => {
+      if (next.meta.roomEpoch !== roomEpoch || next.meta.pageRevision < pageRevisionRef.current) return;
+      earlyAnswers.current.clear();
       activeSharedPageRef.current = next;
-      inkStoreRef.current.setActivePage(next.meta);
+      if (pendingInk.current.getActivePage()?.pageId === next.meta.pageId &&
+          pendingInk.current.getActivePage()?.pageRevision === next.meta.pageRevision) {
+        inkStoreRef.current = pendingInk.current;
+        pendingInk.current = new InkPageStore();
+      } else {
+        inkStoreRef.current.setActivePage(next.meta);
+      }
       blindPinStoreRef.current.setActivePage(next.meta);
       setActiveSharedPage(next);
       syncInkStateFromStore();
       syncBlindStateFromStore();
     },
-    [syncBlindStateFromStore, syncInkStateFromStore]
+    [roomEpoch, syncBlindStateFromStore, syncInkStateFromStore]
   );
 
   // Prune expired remote pointers while any are visible.
@@ -287,6 +337,7 @@ export function useStudyRoomRtc({
             })
           );
           for (const stroke of inkStoreRef.current.getStrokes()) {
+            if (stroke.authorPeerId !== activePeerIdRef.current) continue;
             channel.send(
               JSON.stringify({
                 v: INK_PROTOCOL_VERSION,
@@ -306,11 +357,20 @@ export function useStudyRoomRtc({
           return;
         }
 
+        if (inkChannelsRef.current.get(remotePeerId) !== channel) return;
+        if (event.data === 'nonlocal' || event.data.startsWith('local:')) {
+          const matches = event.data === 'local:' + [...peersMapRef.current.keys()].sort().join(',');
+          setVotes((prev) => ({ ...prev, [remotePeerId]: matches ? performance.now() + 5000 : 0 }));
+          return;
+        }
+
         // First check Phase 4C Blind Pin messages on the reliable `study-ink` channel.
         const blindMsg = parseBlindPinMessage(event.data);
         if (blindMsg) {
           if (blindMsg.type === 'blind-round-start') {
+            if (peersMapRef.current.get(remotePeerId)?.role !== 'host') return;
             if (blindPinStoreRef.current.applyRoundStart(blindMsg, remotePeerId)) {
+              earlyAnswers.current.clear();
               syncBlindStateFromStore();
             }
           } else if (blindMsg.type === 'blind-status') {
@@ -319,6 +379,11 @@ export function useStudyRoomRtc({
             }
           } else if (blindMsg.type === 'blind-reveal') {
             if (blindPinStoreRef.current.applyReveal(blindMsg, remotePeerId)) {
+              // Answers on another edge may beat the host's reveal. Never display them early.
+              for (const [id, answer] of earlyAnswers.current) {
+                blindPinStoreRef.current.applyRevealedAnswer(answer, id);
+              }
+              earlyAnswers.current.clear();
               const myId = activePeerIdRef.current;
               if (myId) {
                 const answerMsg = blindPinStoreRef.current.buildLocalAnswerMessage(myId);
@@ -329,7 +394,11 @@ export function useStudyRoomRtc({
               syncBlindStateFromStore();
             }
           } else if (blindMsg.type === 'blind-answer') {
-            if (blindPinStoreRef.current.applyRevealedAnswer(blindMsg, remotePeerId)) {
+            const round = blindPinStoreRef.current.getRound();
+            if (round?.phase === 'collecting' && round.roundId === blindMsg.roundId &&
+                blindMsg.peerId === remotePeerId) {
+              earlyAnswers.current.set(remotePeerId, blindMsg);
+            } else if (blindPinStoreRef.current.applyRevealedAnswer(blindMsg, remotePeerId)) {
               syncBlindStateFromStore();
             }
           } else if (blindMsg.type === 'blind-round-end') {
@@ -350,6 +419,7 @@ export function useStudyRoomRtc({
         }
 
         if (msg.type === 'page-active') {
+          if (msg.roomEpoch !== roomEpoch || msg.pageRevision < pageRevisionRef.current) return;
           const meta: SharedPageMeta = {
             roomEpoch: msg.roomEpoch,
             pageId: msg.pageId,
@@ -358,6 +428,9 @@ export function useStudyRoomRtc({
             height: msg.height,
             orientation: msg.orientation,
           };
+          if (activeSharedPageRef.current?.meta.pageId !== meta.pageId) {
+            pendingInk.current.setActivePage(meta);
+          }
           pendingPageActiveRef.current.set(meta.pageId, meta);
           pageRevisionRef.current = Math.max(pageRevisionRef.current, meta.pageRevision);
           const cached = receivedPageCacheRef.current.get(meta.pageId);
@@ -392,6 +465,7 @@ export function useStudyRoomRtc({
               authorPeerId: remotePeerId,
             },
           };
+          if (pendingInk.current.applyStrokeCommit(stampedMsg)) return;
           if (inkStoreRef.current.applyStrokeCommit(stampedMsg)) {
             syncInkStateFromStore();
           }
@@ -402,7 +476,9 @@ export function useStudyRoomRtc({
           if (blindPinStoreRef.current.isPublicInkLocked()) {
             return;
           }
-          if (inkStoreRef.current.applyStrokeUndo({ ...msg, authorPeerId: remotePeerId })) {
+          const undo = { ...msg, authorPeerId: remotePeerId };
+          if (pendingInk.current.applyStrokeUndo(undo)) return;
+          if (inkStoreRef.current.applyStrokeUndo(undo)) {
             syncInkStateFromStore();
           }
         }
@@ -412,7 +488,7 @@ export function useStudyRoomRtc({
       channel.addEventListener('message', onMessage);
       syncActivePageOnOpen();
     },
-    [activateSharedPage, broadcastOnInkChannels, syncBlindStateFromStore, syncInkStateFromStore]
+    [activateSharedPage, broadcastOnInkChannels, roomEpoch, syncBlindStateFromStore, syncInkStateFromStore]
   );
 
   const attachPointerChannel = useCallback(
@@ -453,6 +529,7 @@ export function useStudyRoomRtc({
       transfersRef.current.get(remotePeerId)?.destroy();
 
       const syncOpen = () => {
+        if (transfersRef.current.get(remotePeerId) !== session) return;
         setChannelOpenByPeer((prev) => ({
           ...prev,
           [remotePeerId]: channel.readyState === 'open',
@@ -462,6 +539,7 @@ export function useStudyRoomRtc({
       const session = new PageTransferSession({
         channel,
         onPageReceived: (page: ReceivedPage) => {
+          if (receivedPageCacheRef.current.has(page.pageId)) return;
           const copy = new Uint8Array(page.bytes.byteLength);
           copy.set(page.bytes);
           const blob = new Blob([copy.buffer], { type: page.mimeType });
@@ -490,6 +568,7 @@ export function useStudyRoomRtc({
           });
 
           void decodeImageDimensions(blob).then(({ width, height }) => {
+            if (transfersRef.current.get(remotePeerId) !== session) return;
             receivedPageCacheRef.current.set(page.pageId, {
               bytes: copy,
               mimeType: page.mimeType,
@@ -499,15 +578,9 @@ export function useStudyRoomRtc({
               label: `Shared page from ${fromNickname}`,
             });
 
-            const pendingMeta = pendingPageActiveRef.current.get(page.pageId);
-            const meta: SharedPageMeta = pendingMeta ?? {
-              roomEpoch,
-              pageId: page.pageId,
-              pageRevision: Math.max(1, pageRevisionRef.current + 1),
-              width,
-              height,
-              orientation: 0,
-            };
+            // Do not fabricate revisions if the still beats the page-active message.
+            const meta = pendingPageActiveRef.current.get(page.pageId);
+            if (!meta) return;
             pageRevisionRef.current = Math.max(pageRevisionRef.current, meta.pageRevision);
             activateSharedPage({
               meta,
@@ -528,7 +601,7 @@ export function useStudyRoomRtc({
       channel.addEventListener('close', syncOpen);
       syncOpen();
     },
-    [activateSharedPage, roomEpoch]
+    [activateSharedPage]
   );
 
   const ensurePeerConnection = useCallback(
@@ -541,11 +614,15 @@ export function useStudyRoomRtc({
         return existing;
       }
 
+      if (connectionsRef.current.size >= MAX_ROOM_PARTICIPANTS - 1) return null;
       const pc = new StudyPeerConnection({
         localPeerId: activePeerId,
         remotePeerId,
         initialMuted: isMutedRef.current,
         callbacks: {
+          onSample: ({ route }) => {
+            setRoutes((prev) => prev[remotePeerId] === route ? prev : { ...prev, [remotePeerId]: route });
+          },
           onSignalOffer: (to, sdp) => {
             clientRef.current?.sendOffer(to, sdp);
           },
@@ -585,7 +662,7 @@ export function useStudyRoomRtc({
     [activePeerId, attachInkChannel, attachPointerChannel, attachTransferSession, clientRef]
   );
 
-  // Sync peer connections with active roster (Phase 2: 2-student scope, 1 PC per remote peer).
+  // Reconcile only the affected edges of the four-student mesh.
   useEffect(() => {
     if (!activePeerId) {
       for (const session of transfersRef.current.values()) {
@@ -597,6 +674,7 @@ export function useStudyRoomRtc({
       receivedPageCacheRef.current.clear();
       pendingPageActiveRef.current.clear();
       inkStoreRef.current.clear();
+      pendingInk.current.clear();
       blindPinStoreRef.current.clear();
       activeSharedPageRef.current = null;
       pageRevisionRef.current = 0;
@@ -623,7 +701,9 @@ export function useStudyRoomRtc({
       setPeerStates({});
       setChannelOpenByPeer({});
       setRemoteStreams({});
-      setAudioBlocked(false);
+      setRoutes({});
+      ledger.current = new DeliveryLedger();
+      earlyAnswers.current.clear();
       setOutboundTransfers([]);
       setReceivedPages([]);
       setTransferError(null);
@@ -636,9 +716,7 @@ export function useStudyRoomRtc({
       return;
     }
 
-    const remoteIds = new Set(
-      peers.filter((p) => p.peerId !== activePeerId).map((p) => p.peerId)
-    );
+    const remoteIds = studentNeighbors(activePeerId, peers.map((p) => p.peerId));
 
     // Close connections for peers who left the room.
     for (const [peerId, pc] of connectionsRef.current.entries()) {
@@ -652,6 +730,11 @@ export function useStudyRoomRtc({
         pointerChannelsRef.current.delete(peerId);
         pc.close();
         connectionsRef.current.delete(peerId);
+        setRoutes((prev) => {
+          const next = { ...prev };
+          delete next[peerId];
+          return next;
+        });
         setPeerStates((prev) => {
           const next = { ...prev };
           delete next[peerId];
@@ -686,9 +769,6 @@ export function useStudyRoomRtc({
       }
       for (const pc of connectionsRef.current.values()) {
         pc.setMuted(isMutedRef.current);
-        if (pc.getState() !== 'connected') {
-          void pc.restartIce();
-        }
       }
     }
   }, [signalingConnectionState]);
@@ -812,7 +892,7 @@ export function useStudyRoomRtc({
     }
   }, []);
 
-  const sendToRecipient = useCallback(
+  const attemptTransfer = useCallback(
     async (params: {
       pageId: string;
       peerId: string;
@@ -870,7 +950,7 @@ export function useStudyRoomRtc({
               : item
           )
         );
-        return;
+        return false;
       }
 
       const result = await session.sendPage({
@@ -878,7 +958,7 @@ export function useStudyRoomRtc({
         pageId: params.pageId,
         mimeType: params.mimeType,
         bytes: params.bytes,
-      });
+      }).catch(() => ({ status: 'failed' as const, reason: 'send_failed' }));
 
       setOutboundTransfers((prev) =>
         prev.map((item) => {
@@ -903,8 +983,15 @@ export function useStudyRoomRtc({
           };
         })
       );
+      return result.status === 'delivered';
     },
     []
+  );
+
+  const sendToRecipient = useCallback(
+    (params: Parameters<typeof attemptTransfer>[0]) =>
+      ledger.current.deliver(params.pageId, params.peerId, () => attemptTransfer(params)),
+    [attemptTransfer]
   );
 
   const sendPage = useCallback(
@@ -1310,7 +1397,7 @@ export function useStudyRoomRtc({
     async (pageId: string, peerId: string) => {
       setTransferError(null);
       const record = outboundTransfers.find((item) => item.pageId === pageId);
-      if (!record) {
+      if (record?.recipients[peerId]?.status !== 'failed') {
         return;
       }
       await sendToRecipient({
@@ -1328,7 +1415,7 @@ export function useStudyRoomRtc({
   const overallRtcState: PeerConnectionState =
     stateValues.length === 0
       ? 'idle'
-      : stateValues.includes('connected')
+      : stateValues.every((state) => state === 'connected')
         ? 'connected'
         : stateValues.includes('reconnecting')
           ? 'reconnecting'
@@ -1349,8 +1436,8 @@ export function useStudyRoomRtc({
     peerStates,
     hasOpenDataChannel,
     remoteStreams,
-    audioBlocked,
-    setAudioBlocked,
+    routes,
+    roomLocal,
     outboundTransfers,
     receivedPages,
     transferError,

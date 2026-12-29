@@ -1,3 +1,5 @@
+import { monitorLink } from './monitor.js';
+import type { LinkSample } from './lanTurbo.js';
 import { INK_CHANNEL_LABEL, POINTER_CHANNEL_LABEL } from '@platform-lounge/ink';
 import type { IceCandidatePayload } from '@platform-lounge/protocol';
 
@@ -84,6 +86,7 @@ export async function configureAudioSenderParameters(sender: RTCRtpSender): Prom
 }
 
 export interface StudyPeerConnectionCallbacks {
+  onSample?(sample: LinkSample): void;
   onSignalOffer(remotePeerId: string, sdp: string): void;
   onSignalAnswer(remotePeerId: string, sdp: string): void;
   onSignalIce(remotePeerId: string, candidate: IceCandidatePayload): void;
@@ -119,7 +122,7 @@ export class StudyPeerConnection {
 
   private readonly pc: RTCPeerConnection;
   private readonly callbacks: StudyPeerConnectionCallbacks;
-  private readonly audioSender: RTCRtpSender | null = null;
+  private audioSender: RTCRtpSender | null = null;
   private readonly pendingIce: IceCandidatePayload[] = [];
 
   private dataChannel: RTCDataChannel | null = null;
@@ -131,6 +134,7 @@ export class StudyPeerConnection {
   private makingOffer = false;
   private ignoreOffer = false;
   private isSettingRemoteAnswerPending = false;
+  private stopMonitor?: () => void;
   private closed = false;
 
   constructor(options: StudyPeerConnectionOptions) {
@@ -150,12 +154,13 @@ export class StudyPeerConnection {
     this.pc = factory(config);
 
     // Prepare audio transceiver with NO track so getUserMedia is never called on room entry.
-    if (typeof this.pc.addTransceiver === 'function') {
+    if (!this.isPolite && typeof this.pc.addTransceiver === 'function') {
       const transceiver = this.pc.addTransceiver('audio', { direction: 'sendrecv' });
       this.audioSender = transceiver.sender;
     }
 
     this.bindPeerEvents();
+    if (options.callbacks.onSample) this.stopMonitor = monitorLink(this.pc, options.callbacks.onSample);
 
     // Impolite peer deterministically creates the page transfer, durable ink, and ephemeral pointer channels.
     if (this.role === 'impolite') {
@@ -284,6 +289,14 @@ export class StudyPeerConnection {
         await this.pc.setRemoteDescription({ type: 'offer', sdp });
       }
 
+      // The answering browser creates a receiver for the offered audio m-line.
+      // Reuse its sender instead of creating a second, unnegotiated transceiver.
+      const audio = this.pc.getTransceivers?.().find((t) => t.receiver.track.kind === 'audio');
+      if (audio && this.audioSender !== audio.sender) {
+        audio.direction = 'sendrecv';
+        this.audioSender = audio.sender;
+        if (this.localAudioTrack) await this.setLocalAudioTrack(this.localAudioTrack);
+      }
       await this.flushPendingIce();
 
       const answer = await this.pc.createAnswer();
@@ -341,6 +354,7 @@ export class StudyPeerConnection {
       return;
     }
     this.closed = true;
+    this.stopMonitor?.();
     for (const ch of [this.dataChannel, this.inkChannel, this.pointerChannel]) {
       try {
         ch?.close();
@@ -361,7 +375,8 @@ export class StudyPeerConnection {
 
   private bindPeerEvents(): void {
     this.pc.onnegotiationneeded = () => {
-      void this.makeAndSendOffer(false);
+      // Only the channel creator initiates the mesh. Avoid simultaneous initial offers.
+      if (!this.isPolite) void this.makeAndSendOffer(false);
     };
 
     this.pc.onicecandidate = (event) => {
@@ -381,7 +396,8 @@ export class StudyPeerConnection {
       if (this.closed) {
         return;
       }
-      const stream = event.streams[0] ?? new MediaStream([event.track]);
+      if (event.track.kind !== 'audio') return;
+      const stream = new MediaStream([event.track]);
       this.callbacks.onRemoteAudioStream(this.remotePeerId, stream);
     };
 
@@ -468,14 +484,6 @@ export class StudyPeerConnection {
     const connState = this.pc.connectionState;
     const iceState = this.pc.iceConnectionState;
 
-    if (connState === 'connected' || iceState === 'connected' || iceState === 'completed') {
-      // Re-assert mute state on every transition to connected.
-      if (this.localAudioTrack) {
-        this.localAudioTrack.enabled = !this.muted;
-      }
-      this.setState('connected');
-      return;
-    }
     if (connState === 'failed' || iceState === 'failed') {
       this.setState('failed');
       return;
@@ -486,6 +494,14 @@ export class StudyPeerConnection {
     }
     if (connState === 'closed' || iceState === 'closed') {
       this.setState('disconnected');
+      return;
+    }
+    if (connState === 'connected' || iceState === 'connected' || iceState === 'completed') {
+      // Re-assert mute state on every transition to connected.
+      if (this.localAudioTrack) {
+        this.localAudioTrack.enabled = !this.muted;
+      }
+      this.setState('connected');
       return;
     }
     this.setState('connecting');

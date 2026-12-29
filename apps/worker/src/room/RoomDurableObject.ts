@@ -966,6 +966,12 @@ export class RoomDurableObject {
       for (const existing of studentSockets) {
         if (existing.attachment.peerId === record.peerId && existing.ws !== ws) {
           this.supersededSockets.add(existing.ws);
+          // A closing socket may remain in getWebSockets() until its close callback.
+          existing.ws.serializeAttachment({
+            authenticated: false,
+            roomCode: record.roomCode,
+            connectedAt: existing.attachment.connectedAt,
+          });
           try {
             existing.ws.close(4009, 'Superseded by reconnect');
           } catch {

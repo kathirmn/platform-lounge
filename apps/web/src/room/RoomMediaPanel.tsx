@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sanitizeAndNormalizeImage } from '@platform-lounge/camera';
 import type {
   BlindPinRoundState,
@@ -25,17 +25,13 @@ import type {
 interface RemoteAudioElementProps {
   readonly peerId: string;
   readonly stream: MediaStream;
-  readonly onAutoplayBlocked: () => void;
-  readonly onAutoplayAllowed: () => void;
-  readonly unlockNonce: number;
+  readonly report: (peerId: string, blocked: boolean) => void;
 }
 
 function RemoteAudioElement({
   peerId,
   stream,
-  onAutoplayBlocked,
-  onAutoplayAllowed,
-  unlockNonce,
+  report,
 }: RemoteAudioElementProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -45,17 +41,22 @@ function RemoteAudioElement({
       return;
     }
     el.srcObject = stream;
-    const playPromise = el.play();
-    if (playPromise && typeof playPromise.then === 'function') {
-      playPromise
-        .then(() => onAutoplayAllowed())
-        .catch(() => onAutoplayBlocked());
-    }
-  }, [stream, unlockNonce, onAutoplayBlocked, onAutoplayAllowed]);
+    let active = true;
+    void el.play().then(
+      () => active && report(peerId, false),
+      () => active && report(peerId, true)
+    );
+    return () => {
+      active = false;
+      el.srcObject = null;
+      report(peerId, false);
+    };
+  }, [stream, peerId, report]);
 
   return (
     <audio
       ref={audioRef}
+      data-remote-peer={peerId}
       autoPlay
       playsInline
       data-testid={`remote-audio-${peerId}`}
@@ -73,9 +74,6 @@ interface RoomMediaPanelProps {
   readonly micError: string | null;
   readonly hasOpenDataChannel: boolean;
   readonly remoteStreams: Record<string, MediaStream>;
-  readonly audioBlocked: boolean;
-  readonly onAudioBlocked: () => void;
-  readonly onAudioAllowed: () => void;
   readonly onToggleMic: () => void;
   readonly outboundTransfers: readonly OutboundTransferView[];
   readonly receivedPages: readonly ReceivedPageView[];
@@ -122,9 +120,6 @@ export function RoomMediaPanel({
   micError,
   hasOpenDataChannel,
   remoteStreams,
-  audioBlocked,
-  onAudioBlocked,
-  onAudioAllowed,
   onToggleMic,
   outboundTransfers,
   receivedPages,
@@ -151,7 +146,16 @@ export function RoomMediaPanel({
   onEndBlindRound,
   onUpdatePageSummary,
 }: RoomMediaPanelProps) {
-  const unlockCounterRef = useRef(0);
+  const [blocked, setBlocked] = useState<Set<string>>(new Set());
+  const reportPlayback = useCallback((id: string, denied: boolean) => {
+    setBlocked((prev) => {
+      if (prev.has(id) === denied) return prev;
+      const next = new Set(prev);
+      if (denied) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [singlePhoneOpen, setSinglePhoneOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
@@ -178,10 +182,11 @@ export function RoomMediaPanel({
   const remoteEntries = Object.entries(remoteStreams);
 
   const handleUnlockAudio = () => {
-    unlockCounterRef.current += 1;
-    const audios = document.querySelectorAll('audio');
-    audios.forEach((el) => {
-      void el.play().then(() => onAudioAllowed()).catch(() => onAudioBlocked());
+    document.querySelectorAll<HTMLAudioElement>('audio[data-remote-peer]').forEach((el) => {
+      const id = el.dataset.remotePeer;
+      if (id && blocked.has(id)) {
+        void el.play().then(() => reportPlayback(id, false), () => reportPlayback(id, true));
+      }
     });
   };
 
@@ -257,7 +262,7 @@ export function RoomMediaPanel({
             {isMuted ? 'Mic muted' : 'Mic live'}
           </span>
 
-          {audioBlocked && (
+          {blocked.size > 0 && (
             <button
               type="button"
               className="btn btn-secondary btn-compact"
@@ -284,9 +289,7 @@ export function RoomMediaPanel({
             key={peerId}
             peerId={peerId}
             stream={stream}
-            onAutoplayBlocked={onAudioBlocked}
-            onAutoplayAllowed={onAudioAllowed}
-            unlockNonce={unlockCounterRef.current}
+            report={reportPlayback}
           />
         ))}
       </section>
