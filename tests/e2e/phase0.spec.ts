@@ -91,7 +91,7 @@ test.describe('Phase 0 regression checks', () => {
       () => (window as unknown as { __copiedTexts: string[] }).__copiedTexts
     );
     expect(copiedTexts).toHaveLength(1);
-    expect(copiedTexts[0]).toBe(`http://127.0.0.1:8787${INVITE_PATH}`);
+    expect(copiedTexts[0]).toBe(`${new URL(page.url()).origin}${INVITE_PATH}`);
   });
 
   test('3. Simulated WhatsApp User-Agent shows Open in Chrome/Safari banner with Copy invite and Continue functional', async ({

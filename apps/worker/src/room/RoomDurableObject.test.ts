@@ -93,6 +93,47 @@ function createMockDurableObjectState() {
 }
 
 describe('RoomDurableObject', () => {
+  it('rejects a fifth student at admission and at socket auth even with a preissued ticket', async () => {
+    const { ctx, addSocket } = createMockDurableObjectState();
+    const room = new RoomDurableObject(ctx);
+    const post = (path: string, body: object) => room.fetch(
+      new Request('https://room.internal/internal/' + path, {
+        method: 'POST', body: JSON.stringify(body),
+      })
+    );
+    const roomCode = 'MESH01';
+    const host = await (await post('create', { roomCode, nickname: 'Host' })).json() as CreateRoomResponse;
+    const join = (nickname: string) => post('session', { nickname, inviteSecret: host.inviteSecret });
+    const auth = async (ticket: string) => {
+      const socket = addSocket(roomCode);
+      await room.webSocketMessage(socket as unknown as WebSocket,
+        JSON.stringify({ v: 1, type: 'auth', roomCode, ticket }));
+      return socket;
+    };
+    const first = await auth(host.wsTicket);
+    const extra = await (await join('Extra')).json() as ExchangeSessionResponse;
+    for (const name of ['Alice', 'Bob', 'Carol']) {
+      await auth((await (await join(name)).json() as ExchangeSessionResponse).wsTicket);
+    }
+    expect(room.getRosterSnapshot()).toHaveLength(4);
+    const pair = await post('companion/pair', { sessionToken: host.sessionToken });
+    const { pairingSecret } = await pair.json() as { pairingSecret: string };
+    const redeemed = await post('companion/redeem', { pairingSecret });
+    const phone = await auth((await redeemed.json() as { wsTicket: string }).wsTicket);
+    expect(phone.lastJson()).toMatchObject({ type: 'authenticated', role: 'companion' });
+    expect(room.getRosterSnapshot()).toHaveLength(4);
+    expect((await post('companion/pair', { sessionToken: host.sessionToken })).status).toBe(409);
+    const denied = await join('Fifth');
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toEqual({ error: 'room_full' });
+    expect((await auth(extra.wsTicket)).lastJson()).toMatchObject({ code: 'room_full' });
+    const replacement = await (await post('reconnect', { sessionToken: host.sessionToken })).json() as ReconnectSessionResponse;
+    await auth(replacement.wsTicket);
+    expect(first.closed).toBe(true);
+    expect(room.getRosterSnapshot()).toHaveLength(4);
+  });
+
+
   it('mints >= 128-bit invite secret, enforces roles, and rejects ticket replay across hibernation wake', async () => {
     const { ctx, addSocket } = createMockDurableObjectState();
     const roomBeforeWake = new RoomDurableObject(ctx);

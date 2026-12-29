@@ -18,6 +18,7 @@ import {
   type ActiveCompanionHandle,
 } from './room/OwnerCompanionPanel';
 import type { PrivateDraftInput } from './room/PrivateDraftReview';
+import { RouteBadge } from './room/RouteBadge';
 import { RoomMediaPanel } from './room/RoomMediaPanel';
 import { useStudyRoomRtc } from './room/useStudyRoomRtc';
 import {
@@ -148,6 +149,9 @@ export function App({ userAgentOverride }: AppProps) {
     localNickname: activeSession?.nickname ?? 'Student',
     peers,
     signalingConnectionState: connectionState,
+    companionRoute: activeCompanion
+      ? activeCompanion.rtcState === 'connected' ? activeCompanion.route : 'unverified'
+      : null,
     clientRef,
   });
 
@@ -245,6 +249,12 @@ export function App({ userAgentOverride }: AppProps) {
         callbacks: {
           onConnectionStateChange: (nextState) => {
             setConnectionState(nextState);
+            if (nextState === 'reconnecting') {
+              // The Worker removed this socket. Rebuild this browser's incident links
+              // from fresh presence, retaining the microphone and its mute choice.
+              setPeers([]);
+              closeCompanionLink();
+            }
           },
           onAuthenticated: (info) => {
             setDoInstanceId(info.doInstanceId);
@@ -275,6 +285,11 @@ export function App({ userAgentOverride }: AppProps) {
                 onSignalOffer: (to, sdp) => client.sendOffer(to, sdp),
                 onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
                 onSignalIce: (to, candidate) => client.sendIce(to, candidate),
+                onSample: ({ route }) => {
+                  setActiveCompanion((prev) =>
+                    prev?.pairGen === info.pairGen && prev.route !== route ? { ...prev, route } : prev
+                  );
+                },
                 onDiagnostics: (diagnostics) => {
                   setActiveCompanion((prev) =>
                     prev?.pairGen === info.pairGen ? { ...prev, diagnostics } : prev
@@ -312,6 +327,7 @@ export function App({ userAgentOverride }: AppProps) {
               pairGen: info.pairGen,
               rtcState: cpc.getState(),
               diagnostics: cpc.getDiagnostics(),
+              route: 'unverified',
               retry: () => void cpc.startOffer(true),
               remoteStream: null,
               controlChannel: cpc.getControlChannel(),
@@ -475,7 +491,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 4C–4D Blind Pin &amp; PDF</span>
+          <span className="phase-pill">Phase 5A–5B Group delivery &amp; LAN Turbo</span>
         </div>
       </header>
 
@@ -581,9 +597,6 @@ export function App({ userAgentOverride }: AppProps) {
               micError={rtc.micError}
               hasOpenDataChannel={rtc.hasOpenDataChannel}
               remoteStreams={rtc.remoteStreams}
-              audioBlocked={rtc.audioBlocked}
-              onAudioBlocked={() => rtc.setAudioBlocked(true)}
-              onAudioAllowed={() => rtc.setAudioBlocked(false)}
               onToggleMic={() => {
                 void rtc.toggleMic();
               }}
@@ -637,6 +650,7 @@ export function App({ userAgentOverride }: AppProps) {
                   Connected roster ({peers.length}/4)
                 </h2>
               </div>
+              {rtc.roomLocal && <div data-testid="room-local"><RouteBadge route="likely-local" /></div>}
               <ul className="roster-list" data-testid="roster-list">
                 {peers.map((peer) => (
                   <li
@@ -646,7 +660,15 @@ export function App({ userAgentOverride }: AppProps) {
                   >
                     <span className="roster-name">
                       {peer.nickname}
-                      {peer.peerId === activeSession.peerId ? ' (You)' : ''}
+                      {peer.peerId === activeSession.peerId ? ' (You)' : (
+                        <span className="friend-link" data-testid="friend-link"
+                          data-state={rtc.peerStates[peer.peerId] ?? 'connecting'}>
+                          {rtc.peerStates[peer.peerId] ?? 'connecting'}
+                          <RouteBadge route={rtc.peerStates[peer.peerId] === 'connected'
+                            ? rtc.routes[peer.peerId] : undefined} />
+                          {rtc.peerStates[peer.peerId] === 'failed' && 'Ask this friend to rejoin.'}
+                        </span>
+                      )}
                     </span>
                     <span
                       className={`badge ${
@@ -728,9 +750,8 @@ export function App({ userAgentOverride }: AppProps) {
             </p>
 
             <div className="status-callout" role="status">
-              <strong>Phase 2 direct voice &amp; page delivery:</strong> Create a room, invite a
-              study partner, talk over direct WebRTC audio, and share verified 16 KiB chunked pages
-              without server storage.
+              Invite up to three classmates. Talk over direct WebRTC audio and share approved
+              pages with each friend. Your phone preview stays private.
             </div>
 
             <div className="field-group">
