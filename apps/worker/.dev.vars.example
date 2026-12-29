@@ -1,0 +1,11 @@
+# Phase 0 local Worker environment variables example.
+# Copy to `.dev.vars` (gitignored) only if local overrides are needed.
+#
+# Phase 0 serves static assets only and requires NO secrets or API keys.
+# Do NOT commit real secrets, tokens, or credentials to this repository.
+#
+# Future phases (Phase 1+):
+# - Signaling secrets and TURN credentials will be stored exclusively in
+#   Cloudflare Worker bindings (`wrangler secret put <NAME>`), never in
+#   frontend bundles or repository files.
+ENVIRONMENT=local-preview

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+apps/web/dist/
+apps/worker/.wrangler/
+.wrangler/
+.dev.vars
+.env
+.env.local
+.env.*.local
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.DS_Store
