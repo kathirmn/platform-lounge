@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 
-describe('Phase 0 App', () => {
+describe('Phase 1 App', () => {
   const getUserMediaSpy = vi.fn();
   const enumerateDevicesSpy = vi.fn();
 
@@ -20,17 +20,17 @@ describe('Phase 0 App', () => {
     });
   });
 
-  it('renders landing view with disabled Start study room and zero startup media permission requests', () => {
+  it('renders landing view with Start study room enabled and zero startup media permission requests', () => {
     render(<App userAgentOverride="Mozilla/5.0 Chrome/126.0.0.0 Safari/537.36" />);
 
     expect(screen.getByTestId('landing-view')).toBeInTheDocument();
-    expect(screen.getByTestId('start-room-disabled')).toBeDisabled();
+    expect(screen.getByTestId('start-room-button')).toBeEnabled();
     expect(screen.queryByTestId('in-app-browser-banner')).not.toBeInTheDocument();
     expect(getUserMediaSpy).not.toHaveBeenCalled();
     expect(enumerateDevicesSpy).not.toHaveBeenCalled();
   });
 
-  it('renders guest invite preview, preserves fragment on Copy invite, and keeps Join disabled', async () => {
+  it('renders guest invite preview, preserves fragment on Copy invite, and requires nickname to enable Join', async () => {
     const user = userEvent.setup();
     const writeTextSpy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
     window.history.replaceState(null, '', '/room/TEST42#synthetic-secret-token');
@@ -39,7 +39,10 @@ describe('Phase 0 App', () => {
 
     expect(screen.getByTestId('invite-preview-view')).toBeInTheDocument();
     expect(screen.getByTestId('room-code')).toHaveTextContent('TEST42');
-    expect(screen.getByTestId('join-room-disabled')).toBeDisabled();
+    expect(screen.getByTestId('join-room-button')).toBeDisabled();
+
+    await user.type(screen.getByTestId('guest-nickname-input'), 'Bob');
+    expect(screen.getByTestId('join-room-button')).toBeEnabled();
 
     await user.click(screen.getByTestId('copy-invite-button'));
     expect(writeTextSpy).toHaveBeenCalledTimes(1);

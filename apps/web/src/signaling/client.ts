@@ -1,0 +1,348 @@
+import {
+  PROTOCOL_VERSION,
+  parseServerSignalingMessage,
+  type CreateRoomResponse,
+  type ExchangeSessionResponse,
+  type IceCandidatePayload,
+  type PeerInfo,
+  type PeerRole,
+  type ReconnectSessionResponse,
+  type ServerSignalingMessage,
+  type SignalingErrorCode,
+} from '@platform-lounge/protocol';
+
+export type ConnectionState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected';
+
+export interface SignalingCallbacks {
+  onConnectionStateChange(state: ConnectionState): void;
+  onAuthenticated(info: {
+    roomCode: string;
+    peerId: string;
+    role: PeerRole;
+    nickname: string;
+    doInstanceId: string;
+    expiresAt: number;
+  }): void;
+  onPresence(peers: readonly PeerInfo[]): void;
+  onWakeAck(info: { doInstanceId: string; rosterCount: number }): void;
+  onSignal?(message: Extract<ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>): void;
+  onError(code: SignalingErrorCode | 'network_error', message: string): void;
+}
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function parseJsonOrThrow<T>(response: Response): Promise<T> {
+  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    const code = typeof data.error === 'string' ? data.error : 'request_failed';
+    throw new ApiError(response.status, code, `Request failed (${code})`);
+  }
+  return data as T;
+}
+
+export async function createRoom(nickname: string): Promise<CreateRoomResponse> {
+  const response = await fetch('/api/rooms', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nickname }),
+  });
+  return parseJsonOrThrow<CreateRoomResponse>(response);
+}
+
+export async function exchangeInvite(
+  roomCode: string,
+  inviteSecret: string,
+  nickname: string
+): Promise<ExchangeSessionResponse> {
+  const response = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ inviteSecret, nickname }),
+  });
+  return parseJsonOrThrow<ExchangeSessionResponse>(response);
+}
+
+export async function requestReconnectTicket(
+  roomCode: string,
+  sessionToken: string
+): Promise<ReconnectSessionResponse> {
+  const response = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/reconnect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionToken }),
+  });
+  return parseJsonOrThrow<ReconnectSessionResponse>(response);
+}
+
+function buildWebSocketUrl(roomCode: string): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/api/rooms/${encodeURIComponent(roomCode)}/ws`;
+}
+
+const MAX_RECONNECT_ATTEMPTS = 3;
+
+export class SignalingClient {
+  private readonly roomCode: string;
+  private readonly sessionToken: string;
+  private readonly callbacks: SignalingCallbacks;
+  private socket: WebSocket | null = null;
+  private intentionalClose = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(params: {
+    roomCode: string;
+    sessionToken: string;
+    callbacks: SignalingCallbacks;
+  }) {
+    this.roomCode = params.roomCode.toUpperCase();
+    this.sessionToken = params.sessionToken;
+    this.callbacks = params.callbacks;
+  }
+
+  public connect(initialTicket: string): void {
+    this.intentionalClose = false;
+    this.openSocket(initialTicket);
+  }
+
+  private openSocket(ticket: string): void {
+    this.clearReconnectTimer();
+    this.callbacks.onConnectionStateChange(
+      this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting'
+    );
+
+    const ws = new WebSocket(buildWebSocketUrl(this.roomCode));
+    this.socket = ws;
+
+    ws.addEventListener('open', () => {
+      if (this.socket !== ws) {
+        return;
+      }
+      // Send single-use ticket as first WebSocket frame (never in URL).
+      ws.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          type: 'auth',
+          roomCode: this.roomCode,
+          ticket,
+        })
+      );
+    });
+
+    ws.addEventListener('message', (event) => {
+      if (this.socket !== ws || typeof event.data !== 'string') {
+        return;
+      }
+      if (event.data === 'pong') {
+        return;
+      }
+
+      const msg = parseServerSignalingMessage(event.data);
+      if (!msg) {
+        return;
+      }
+
+      switch (msg.type) {
+        case 'authenticated':
+          this.reconnectAttempts = 0;
+          this.callbacks.onConnectionStateChange('connected');
+          this.callbacks.onAuthenticated({
+            roomCode: msg.roomCode,
+            peerId: msg.peerId,
+            role: msg.role,
+            nickname: msg.nickname,
+            doInstanceId: msg.doInstanceId,
+            expiresAt: msg.expiresAt,
+          });
+          break;
+        case 'presence':
+          this.callbacks.onPresence(msg.peers);
+          break;
+        case 'wake-ack':
+          this.callbacks.onWakeAck({
+            doInstanceId: msg.doInstanceId,
+            rosterCount: msg.rosterCount,
+          });
+          break;
+        case 'offer':
+        case 'answer':
+        case 'ice':
+          this.callbacks.onSignal?.(msg);
+          break;
+        case 'error':
+          this.callbacks.onError(msg.code, msg.message);
+          break;
+        case 'peer-left':
+          break;
+      }
+    });
+
+    ws.addEventListener('close', (event) => {
+      if (this.socket !== ws) {
+        return;
+      }
+      this.socket = null;
+
+      // Terminal closes: intentional leave, room expired, invalid ticket, or room full.
+      if (
+        this.intentionalClose ||
+        event.code === 1000 ||
+        event.code === 4001 ||
+        event.code === 4003 ||
+        event.code === 4008
+      ) {
+        this.callbacks.onConnectionStateChange('disconnected');
+        return;
+      }
+
+      void this.scheduleReconnect();
+    });
+
+    ws.addEventListener('error', () => {
+      // Close event handles reconnect state transition.
+    });
+  }
+
+  private async scheduleReconnect(): Promise<void> {
+    if (this.intentionalClose || this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      this.callbacks.onConnectionStateChange('disconnected');
+      this.callbacks.onError(
+        'network_error',
+        'Signaling connection dropped. Leave and rejoin if the issue persists.'
+      );
+      return;
+    }
+
+    this.reconnectAttempts += 1;
+    this.callbacks.onConnectionStateChange('reconnecting');
+    const delayMs = Math.min(1000 * 2 ** (this.reconnectAttempts - 1), 4000);
+
+    this.reconnectTimer = setTimeout(() => {
+      void this.performReconnect();
+    }, delayMs);
+  }
+
+  private async performReconnect(): Promise<void> {
+    if (this.intentionalClose) {
+      return;
+    }
+    try {
+      const refreshed = await requestReconnectTicket(this.roomCode, this.sessionToken);
+      if (this.intentionalClose) {
+        return;
+      }
+      this.openSocket(refreshed.wsTicket);
+    } catch {
+      void this.scheduleReconnect();
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  public sendWakeProbe(): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'wake-probe',
+        roomCode: this.roomCode,
+      })
+    );
+    return true;
+  }
+
+  public sendOffer(to: string, sdp: string): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'offer',
+        roomCode: this.roomCode,
+        to,
+        sdp,
+      })
+    );
+    return true;
+  }
+
+  public sendAnswer(to: string, sdp: string): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'answer',
+        roomCode: this.roomCode,
+        to,
+        sdp,
+      })
+    );
+    return true;
+  }
+
+  public sendIce(to: string, candidate: IceCandidatePayload): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'ice',
+        roomCode: this.roomCode,
+        to,
+        candidate,
+      })
+    );
+    return true;
+  }
+
+  public leave(): void {
+    this.intentionalClose = true;
+    this.clearReconnectTimer();
+    if (this.socket) {
+      if (this.socket.readyState === WebSocket.OPEN) {
+        try {
+          this.socket.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              type: 'leave',
+              roomCode: this.roomCode,
+            })
+          );
+        } catch {
+          // Ignore send failure during teardown.
+        }
+      }
+      try {
+        this.socket.close(1000, 'Left room');
+      } catch {
+        // Ignore close errors.
+      }
+      this.socket = null;
+    }
+    this.callbacks.onConnectionStateChange('disconnected');
+  }
+}

@@ -1,12 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createSyntheticInviteUrl,
   parseInviteUrl,
+  scrubInviteFragment,
   type InviteErrorReason,
   type ParsedInvite,
+  type PeerInfo,
+  type PeerRole,
 } from '@platform-lounge/protocol';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { detectInAppBrowser } from './lib/inAppBrowser';
+import {
+  ApiError,
+  SignalingClient,
+  createRoom,
+  exchangeInvite,
+  type ConnectionState,
+} from './signaling/client';
 
 interface AppProps {
   /** Optional User-Agent override for deterministic unit testing. */
@@ -14,6 +24,16 @@ interface AppProps {
 }
 
 type CopyStatus = 'idle' | 'copied' | 'denied';
+
+interface ActiveRoomSession {
+  readonly roomCode: string;
+  readonly peerId: string;
+  readonly role: PeerRole;
+  readonly nickname: string;
+  /** Kept in memory only for the host to copy/share; never placed in query params or logs. */
+  readonly inviteUrl: string | null;
+  readonly expiresAt: number;
+}
 
 function getRouteLocation() {
   return {
@@ -49,7 +69,7 @@ function getInviteErrorCopy(reason: InviteErrorReason): { title: string; detail:
       return {
         title: 'Invite secret format is invalid',
         detail:
-          'This preview link appears truncated or malformed. Ask the host to share the link again.',
+          'This link appears truncated or malformed. Ask the host to share the link again.',
       };
     case 'invalid_room_code':
     default:
@@ -61,11 +81,46 @@ function getInviteErrorCopy(reason: InviteErrorReason): { title: string; detail:
   }
 }
 
+function friendlyApiError(err: unknown): string {
+  if (err instanceof ApiError) {
+    switch (err.code) {
+      case 'room_not_found_or_expired':
+        return 'This study room was not found or has expired. Ask the host for a new invite.';
+      case 'invalid_invite':
+        return 'The invite secret was not accepted for this room. Ask the host to share the link again.';
+      case 'room_full':
+        return 'This study room already has 4 participants.';
+      default:
+        return 'Could not connect to room signaling right now. Please try again.';
+    }
+  }
+  return 'Network error while connecting to room signaling. Please try again.';
+}
+
 export function App({ userAgentOverride }: AppProps) {
   const [locationState, setLocationState] = useState(getRouteLocation);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle');
   const [showPermissionHelp, setShowPermissionHelp] = useState(false);
+
+  // Phase 1 form & live signaling state (kept strictly in memory).
+  const [hostNickname, setHostNickname] = useState('Host');
+  const [guestNickname, setGuestNickname] = useState('');
+  const [busyAction, setBusyAction] = useState<'create' | 'join' | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [activeSession, setActiveSession] = useState<ActiveRoomSession | null>(null);
+  const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
+  const [peers, setPeers] = useState<readonly PeerInfo[]>([]);
+  const [doInstanceId, setDoInstanceId] = useState<string | null>(null);
+  const [lastWakeInfo, setLastWakeInfo] = useState<{
+    doInstanceId: string;
+    rosterCount: number;
+    checkedAt: string;
+  } | null>(null);
+  const [signalingError, setSignalingError] = useState<string | null>(null);
+
+  const clientRef = useRef<SignalingClient | null>(null);
 
   const syncLocation = useCallback(() => {
     setLocationState(getRouteLocation());
@@ -80,6 +135,14 @@ export function App({ userAgentOverride }: AppProps) {
       window.removeEventListener('hashchange', syncLocation);
     };
   }, [syncLocation]);
+
+  // Clean up WebSocket on unmount.
+  useEffect(() => {
+    return () => {
+      clientRef.current?.leave();
+      clientRef.current = null;
+    };
+  }, []);
 
   const userAgent = userAgentOverride ?? navigator.userAgent;
   const inAppDetection = useMemo(() => detectInAppBrowser(userAgent), [userAgent]);
@@ -100,18 +163,171 @@ export function App({ userAgentOverride }: AppProps) {
     [syncLocation]
   );
 
+  const startSignalingSession = useCallback(
+    (params: {
+      roomCode: string;
+      peerId: string;
+      role: PeerRole;
+      nickname: string;
+      wsTicket: string;
+      sessionToken: string;
+      expiresAt: number;
+      inviteUrl: string | null;
+    }) => {
+      clientRef.current?.leave();
+      setSignalingError(null);
+      setLastWakeInfo(null);
+      setDoInstanceId(null);
+      setPeers([]);
+
+      setActiveSession({
+        roomCode: params.roomCode,
+        peerId: params.peerId,
+        role: params.role,
+        nickname: params.nickname,
+        inviteUrl: params.inviteUrl,
+        expiresAt: params.expiresAt,
+      });
+
+      const client = new SignalingClient({
+        roomCode: params.roomCode,
+        sessionToken: params.sessionToken,
+        callbacks: {
+          onConnectionStateChange: (nextState) => {
+            setConnectionState(nextState);
+          },
+          onAuthenticated: (info) => {
+            setDoInstanceId(info.doInstanceId);
+            setSignalingError(null);
+          },
+          onPresence: (nextPeers) => {
+            setPeers(nextPeers);
+          },
+          onWakeAck: (info) => {
+            setDoInstanceId(info.doInstanceId);
+            setLastWakeInfo({
+              doInstanceId: info.doInstanceId,
+              rosterCount: info.rosterCount,
+              checkedAt: new Date().toLocaleTimeString(),
+            });
+          },
+          onError: (_code, message) => {
+            setSignalingError(message);
+          },
+        },
+      });
+
+      clientRef.current = client;
+      client.connect(params.wsTicket);
+    },
+    []
+  );
+
+  const handleStartStudyRoom = useCallback(async () => {
+    setBusyAction('create');
+    setActionError(null);
+    setCopyStatus('idle');
+    try {
+      const created = await createRoom(hostNickname.trim() || 'Host');
+      const inviteUrl = `${window.location.origin}/room/${created.roomCode}#${created.inviteSecret}`;
+
+      // Keep host URL clean without exposing the invite secret in history.
+      window.history.pushState(null, '', `/room/${created.roomCode}`);
+      syncLocation();
+
+      startSignalingSession({
+        roomCode: created.roomCode,
+        peerId: created.peerId,
+        role: created.role,
+        nickname: created.nickname,
+        wsTicket: created.wsTicket,
+        sessionToken: created.sessionToken,
+        expiresAt: created.expiresAt,
+        inviteUrl,
+      });
+    } catch (err) {
+      setActionError(friendlyApiError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }, [hostNickname, startSignalingSession, syncLocation]);
+
+  const handleJoinRoom = useCallback(async () => {
+    if (!parsedInvite?.ok) {
+      return;
+    }
+    const trimmedName = guestNickname.trim();
+    if (!trimmedName) {
+      setActionError('Enter a display name before joining.');
+      return;
+    }
+
+    setBusyAction('join');
+    setActionError(null);
+    setCopyStatus('idle');
+    try {
+      const session = await exchangeInvite(
+        parsedInvite.roomCode,
+        parsedInvite.fragmentSecret,
+        trimmedName
+      );
+
+      // Immediately scrub the invite secret from browser history once exchanged.
+      scrubInviteFragment();
+      syncLocation();
+
+      startSignalingSession({
+        roomCode: session.roomCode,
+        peerId: session.peerId,
+        role: session.role,
+        nickname: session.nickname,
+        wsTicket: session.wsTicket,
+        sessionToken: session.sessionToken,
+        expiresAt: session.expiresAt,
+        inviteUrl: null,
+      });
+    } catch (err) {
+      setActionError(friendlyApiError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }, [guestNickname, parsedInvite, startSignalingSession, syncLocation]);
+
+  const handleLeaveRoom = useCallback(() => {
+    clientRef.current?.leave();
+    clientRef.current = null;
+    setActiveSession(null);
+    setPeers([]);
+    setDoInstanceId(null);
+    setLastWakeInfo(null);
+    setSignalingError(null);
+    setActionError(null);
+    setConnectionState('disconnected');
+    navigateTo('/');
+  }, [navigateTo]);
+
+  const handleWakeProbe = useCallback(() => {
+    setSignalingError(null);
+    const sent = clientRef.current?.sendWakeProbe();
+    if (!sent) {
+      setSignalingError('Signaling socket is not open yet.');
+    }
+  }, []);
+
   const handleOpenSyntheticPreview = useCallback(() => {
+    setActionError(null);
     const previewUrl = createSyntheticInviteUrl(locationState.origin);
     navigateTo(previewUrl);
   }, [locationState.origin, navigateTo]);
 
   const handleBackToLanding = useCallback(() => {
+    setActionError(null);
     navigateTo('/');
   }, [navigateTo]);
 
   const handleCopyInvite = useCallback(async () => {
-    // Keep the exact current URL (including #fragment) without logging it.
-    const urlToCopy = window.location.href;
+    // Copy host's in-memory invite URL when in an active room, or current href on invite preview.
+    const urlToCopy = activeSession?.inviteUrl ?? window.location.href;
     try {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
         setCopyStatus('denied');
@@ -121,11 +337,10 @@ export function App({ userAgentOverride }: AppProps) {
       await navigator.clipboard.writeText(urlToCopy);
       setCopyStatus('copied');
     } catch {
-      // Clipboard permission may be denied in embedded browsers or strict contexts.
       setCopyStatus('denied');
       setShowPermissionHelp(true);
     }
-  }, []);
+  }, [activeSession]);
 
   return (
     <div className="page-shell">
@@ -133,7 +348,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 0 Preview</span>
+          <span className="phase-pill">Phase 1 Signaling</span>
         </div>
       </header>
 
@@ -141,7 +356,7 @@ export function App({ userAgentOverride }: AppProps) {
         {!bannerDismissed && inAppDetection.isInApp && (
           <InAppBrowserBanner
             detection={inAppDetection}
-            copyLabel={isRoomPath ? 'Copy invite' : 'Copy page link'}
+            copyLabel={isRoomPath || activeSession?.inviteUrl ? 'Copy invite' : 'Copy page link'}
             copyStatus={copyStatus}
             onCopyInvite={() => {
               void handleCopyInvite();
@@ -150,7 +365,159 @@ export function App({ userAgentOverride }: AppProps) {
           />
         )}
 
-        {!isRoomPath ? (
+        {activeSession ? (
+          <section
+            className="card"
+            aria-labelledby="live-room-heading"
+            data-testid="live-room-view"
+          >
+            <div className="room-header">
+              <div>
+                <p className="eyebrow">Live study room</p>
+                <h1 id="live-room-heading" className="hero-title">
+                  Room{' '}
+                  <span className="room-code" data-testid="live-room-code">
+                    {activeSession.roomCode}
+                  </span>
+                </h1>
+              </div>
+              <span
+                className={`badge ${
+                  connectionState === 'connected' ? 'badge-success' : 'badge-neutral'
+                }`}
+                data-testid="connection-status"
+              >
+                {connectionState === 'connected'
+                  ? 'Connected'
+                  : connectionState === 'reconnecting'
+                    ? 'Reconnecting…'
+                    : connectionState === 'connecting'
+                      ? 'Connecting…'
+                      : 'Disconnected'}
+              </span>
+            </div>
+
+            <p className="lead-text">
+              Signed in as <strong>{activeSession.nickname}</strong> (
+              {activeSession.role === 'host' ? 'Host' : 'Participant'}). Camera and microphone stay
+              off — voice and page delivery arrive in Phase 2.
+            </p>
+
+            {activeSession.inviteUrl && (
+              <div className="action-row" style={{ marginBottom: '1rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    void handleCopyInvite();
+                  }}
+                  data-testid="live-copy-invite"
+                >
+                  {copyStatus === 'copied' ? 'Invite copied' : 'Copy invite'}
+                </button>
+              </div>
+            )}
+
+            {copyStatus === 'copied' && (
+              <p className="feedback feedback-success" role="status" data-testid="copy-feedback">
+                Invite link copied (including the secret fragment). Share it with up to 3 study
+                partners.
+              </p>
+            )}
+
+            {copyStatus === 'denied' && (
+              <div className="feedback feedback-error" role="alert" data-testid="permission-error">
+                <strong>Clipboard access was blocked by this browser.</strong> Open this page in
+                Chrome or Safari to copy invite links.
+              </div>
+            )}
+
+            <section className="roster-box" aria-labelledby="roster-heading">
+              <div className="roster-header">
+                <h2 id="roster-heading" className="section-title">
+                  Connected roster ({peers.length}/4)
+                </h2>
+              </div>
+              <ul className="roster-list" data-testid="roster-list">
+                {peers.map((peer) => (
+                  <li
+                    key={peer.peerId}
+                    className="roster-item"
+                    data-testid={`roster-peer-${peer.role}`}
+                  >
+                    <span className="roster-name">
+                      {peer.nickname}
+                      {peer.peerId === activeSession.peerId ? ' (You)' : ''}
+                    </span>
+                    <span
+                      className={`badge ${
+                        peer.role === 'host' ? 'badge-primary' : 'badge-neutral'
+                      }`}
+                    >
+                      {peer.role === 'host' ? 'Host' : 'Participant'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section
+              className="signaling-panel"
+              aria-labelledby="signaling-heading"
+              data-testid="signaling-panel"
+            >
+              <div className="signaling-header">
+                <h2 id="signaling-heading" className="section-title">
+                  Signaling status
+                </h2>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-compact"
+                  onClick={handleWakeProbe}
+                  disabled={connectionState !== 'connected'}
+                  data-testid="wake-probe-button"
+                >
+                  Check wake / signaling
+                </button>
+              </div>
+              <dl className="signaling-meta">
+                <div>
+                  <dt>DO instance</dt>
+                  <dd data-testid="do-instance-id">{doInstanceId ?? '—'}</dd>
+                </div>
+                <div>
+                  <dt>Roster count</dt>
+                  <dd data-testid="signaling-roster-count">
+                    {lastWakeInfo ? lastWakeInfo.rosterCount : peers.length}
+                  </dd>
+                </div>
+                {lastWakeInfo && (
+                  <div>
+                    <dt>Last wake check</dt>
+                    <dd data-testid="wake-check-time">{lastWakeInfo.checkedAt}</dd>
+                  </div>
+                )}
+              </dl>
+            </section>
+
+            {signalingError && (
+              <div className="feedback feedback-error" role="alert" data-testid="signaling-error">
+                {signalingError}
+              </div>
+            )}
+
+            <div className="card-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleLeaveRoom}
+                data-testid="leave-room-button"
+              >
+                Leave room
+              </button>
+            </div>
+          </section>
+        ) : !isRoomPath ? (
           <section className="card" aria-labelledby="landing-heading" data-testid="landing-view">
             <p className="eyebrow">Study Mode · 2–4 students</p>
             <h1 id="landing-heading" className="hero-title">
@@ -162,20 +529,43 @@ export function App({ userAgentOverride }: AppProps) {
             </p>
 
             <div className="status-callout" role="status">
-              <strong>Phase 0 entry preview:</strong> Live room creation and WebSocket signaling
-              connect in Phase 1. Room creation and joining stay disabled until signaling is
-              verified.
+              <strong>Phase 1 live signaling:</strong> Create a room and invite peers over
+              hibernating WebSockets. Voice and page sharing arrive in Phase 2.
             </div>
+
+            <div className="field-group">
+              <label htmlFor="host-nickname" className="field-label">
+                Your display name
+              </label>
+              <input
+                id="host-nickname"
+                type="text"
+                className="text-input"
+                maxLength={32}
+                value={hostNickname}
+                onChange={(e) => setHostNickname(e.target.value)}
+                placeholder="Host"
+                data-testid="host-nickname-input"
+              />
+            </div>
+
+            {actionError && (
+              <div className="feedback feedback-error" role="alert" data-testid="action-error">
+                {actionError}
+              </div>
+            )}
 
             <div className="action-stack">
               <button
                 type="button"
-                className="btn btn-primary btn-disabled"
-                disabled
-                aria-disabled="true"
-                data-testid="start-room-disabled"
+                className="btn btn-primary"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  void handleStartStudyRoom();
+                }}
+                data-testid="start-room-button"
               >
-                Start study room (available in Phase 1)
+                {busyAction === 'create' ? 'Starting room…' : 'Start study room'}
               </button>
               <button
                 type="button"
@@ -194,7 +584,7 @@ export function App({ userAgentOverride }: AppProps) {
               </div>
               <div className="privacy-item">
                 <h2>Fragment-only secrets</h2>
-                <p>Invite tokens stay in the URL #fragment and are never sent to servers.</p>
+                <p>Invite tokens stay in the URL #fragment and are scrubbed after join.</p>
               </div>
               <div className="privacy-item">
                 <h2>No server storage</h2>
@@ -210,17 +600,20 @@ export function App({ userAgentOverride }: AppProps) {
           >
             <div className="room-header">
               <div>
-                <p className="eyebrow">Guest invite preview</p>
+                <p className="eyebrow">Guest invite</p>
                 <h1 id="invite-heading" className="hero-title">
-                  Room <span className="room-code" data-testid="room-code">{parsedInvite.roomCode}</span>
+                  Room{' '}
+                  <span className="room-code" data-testid="room-code">
+                    {parsedInvite.roomCode}
+                  </span>
                 </h1>
               </div>
               <span className="badge badge-neutral">Invite link ready</span>
             </div>
 
             <p className="lead-text">
-              Your invite secret stays in your browser&apos;s URL fragment and is preserved if you
-              reload or open this link in Chrome or Safari.
+              Your invite secret stays in your browser&apos;s URL fragment until you join, then is
+              removed from browser history automatically.
             </p>
 
             <section className="privacy-box" aria-labelledby="privacy-notice-heading">
@@ -248,26 +641,56 @@ export function App({ userAgentOverride }: AppProps) {
               </ul>
             </section>
 
+            <div className="field-group">
+              <label htmlFor="guest-nickname" className="field-label">
+                Your display name <span aria-hidden="true">*</span>
+              </label>
+              <input
+                id="guest-nickname"
+                type="text"
+                className="text-input"
+                maxLength={32}
+                required
+                value={guestNickname}
+                onChange={(e) => {
+                  setGuestNickname(e.target.value);
+                  if (actionError) {
+                    setActionError(null);
+                  }
+                }}
+                placeholder="Enter your name to join"
+                data-testid="guest-nickname-input"
+              />
+            </div>
+
+            {actionError && (
+              <div className="feedback feedback-error" role="alert" data-testid="action-error">
+                {actionError}
+              </div>
+            )}
+
             <div className="action-stack">
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={busyAction !== null || guestNickname.trim().length === 0}
+                onClick={() => {
+                  void handleJoinRoom();
+                }}
+                data-testid="join-room-button"
+              >
+                {busyAction === 'join' ? 'Joining room…' : 'Join room'}
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-secondary"
                 onClick={() => {
                   void handleCopyInvite();
                 }}
                 data-testid="copy-invite-button"
               >
                 {copyStatus === 'copied' ? 'Invite copied' : 'Copy invite'}
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-secondary btn-disabled"
-                disabled
-                aria-disabled="true"
-                data-testid="join-room-disabled"
-              >
-                Join room (signaling arrives in Phase 1)
               </button>
             </div>
 

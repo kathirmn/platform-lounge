@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 const SYNTHETIC_SECRET = 'synthetic-secret-token';
 const INVITE_PATH = `/room/TEST42#${SYNTHETIC_SECRET}`;
 
-test.describe('Phase 0 smoke checks', () => {
+test.describe('Phase 0 regression checks', () => {
   test('1. Direct landing page loads with zero console errors and zero media permission requests', async ({
     page,
   }) => {
@@ -40,7 +40,7 @@ test.describe('Phase 0 smoke checks', () => {
 
     await page.goto('/');
     await expect(page.getByTestId('landing-view')).toBeVisible();
-    await expect(page.getByTestId('start-room-disabled')).toBeDisabled();
+    await expect(page.getByTestId('start-room-button')).toBeEnabled();
     await expect(page.getByTestId('in-app-browser-banner')).toHaveCount(0);
 
     const mediaCalls = await page.evaluate(
@@ -76,9 +76,8 @@ test.describe('Phase 0 smoke checks', () => {
     await page.goto(INVITE_PATH);
     await expect(page.getByTestId('invite-preview-view')).toBeVisible();
     await expect(page.getByTestId('room-code')).toHaveText('TEST42');
-    await expect(page.getByTestId('join-room-disabled')).toBeDisabled();
 
-    // Full page reload must preserve SPA route + #fragment
+    // Full page reload must preserve SPA route + #fragment before join
     await page.reload();
     await expect(page.getByTestId('invite-preview-view')).toBeVisible();
     await expect(page.getByTestId('room-code')).toHaveText('TEST42');
@@ -92,7 +91,7 @@ test.describe('Phase 0 smoke checks', () => {
       () => (window as unknown as { __copiedTexts: string[] }).__copiedTexts
     );
     expect(copiedTexts).toHaveLength(1);
-    expect(copiedTexts[0]).toBe(`http://127.0.0.1:4173${INVITE_PATH}`);
+    expect(copiedTexts[0]).toBe(`http://127.0.0.1:8787${INVITE_PATH}`);
   });
 
   test('3. Simulated WhatsApp User-Agent shows Open in Chrome/Safari banner with Copy invite and Continue functional', async ({
@@ -122,7 +121,6 @@ test.describe('Phase 0 smoke checks', () => {
     await expect(banner).toBeVisible();
     await expect(banner).toContainText('Open in Chrome');
 
-    // Copy invite from banner works and preserves fragment
     await page.getByTestId('banner-copy-invite').click();
     const copiedTexts = await page.evaluate(
       () => (window as unknown as { __copiedTexts: string[] }).__copiedTexts
@@ -130,7 +128,6 @@ test.describe('Phase 0 smoke checks', () => {
     expect(copiedTexts).toHaveLength(1);
     expect(copiedTexts[0]).toContain(INVITE_PATH);
 
-    // Continue anyway dismisses banner and keeps invite preview usable
     await page.getByTestId('banner-continue-anyway').click();
     await expect(banner).toHaveCount(0);
     await expect(page.getByTestId('invite-preview-view')).toBeVisible();
@@ -138,7 +135,7 @@ test.describe('Phase 0 smoke checks', () => {
     await context.close();
   });
 
-  test('4. Network request and console inspection confirms invite secret never leaves the browser', async ({
+  test('4. Network request and console inspection confirms invite secret never leaves the browser on landing/reload', async ({
     page,
   }) => {
     const leakedInNetwork: string[] = [];

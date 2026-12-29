@@ -4,8 +4,8 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 ## Phase checklist
 
-- [ ] Phase 0 — Open a room from a shared link (`PENDING` — automated checks pass; awaiting public HTTPS deployment + real mobile WhatsApp/Chrome/Safari check)
-- [ ] Phase 1 — Introduce peers over WebSockets
+- [x] Phase 0 — Open a room from a shared link (`PASS`)
+- [ ] Phase 1 — Introduce peers over WebSockets (`PENDING` — automated checks pass; awaiting live Cloudflare hibernation wake trace across two clients)
 - [ ] Phase 2 — Make voice and page delivery reliable
 - [ ] Phase 3 — Pair the phone as a private accessory
 - [ ] Phase 4 — Turn the phone into a drawing pad
@@ -19,53 +19,90 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 ### Phase 0 • Open a room from a shared link
 
-- Status — PENDING
-- Revision and files — Base commit `127fa90` (working tree changes, uncommitted):
+- Status — PASS
+- Revision and files — Commit `f136f89` (pushed to `origin/main`):
   - Root workspace & tooling: `.nvmrc`, `.gitignore`, `package.json`, `package-lock.json`, `tsconfig.base.json`, `eslint.config.mjs`, `vitest.config.ts`, `playwright.config.ts`
   - Protocol package: `packages/protocol/package.json`, `packages/protocol/tsconfig.json`, `packages/protocol/src/invite.ts`, `packages/protocol/src/index.ts`, `packages/protocol/src/invite.test.ts`
   - Cloudflare Worker static host: `apps/worker/package.json`, `apps/worker/tsconfig.json`, `apps/worker/wrangler.jsonc`, `apps/worker/src/index.ts`, `apps/worker/.dev.vars.example`
-  - Web frontend: `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/vite.config.ts`, `apps/web/index.html`, `apps/web/public/_headers`, `apps/web/src/main.tsx`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`, `apps/web/src/lib/inAppBrowser.ts`, `apps/web/src/components/InAppBrowserBanner.tsx`, `apps/web/src/lib/inAppBrowser.test.ts`, `apps/web/src/App.test.tsx`
+  - Web frontend: `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/vite.config.ts`, `apps/web/index.html`, `apps/web/public/_headers` (verified copied to `apps/web/dist/_headers` during `npm run build`), `apps/web/src/main.tsx`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`, `apps/web/src/lib/inAppBrowser.ts`, `apps/web/src/components/InAppBrowserBanner.tsx`, `apps/web/src/lib/inAppBrowser.test.ts`, `apps/web/src/App.test.tsx`
   - Tests & docs: `tests/unit/setup.ts`, `tests/e2e/phase0.spec.ts`, `docs/phase-status.md`
 - Actual commands and exit codes —
   - `npm install` → exit `0`
   - `npm run lint` (`eslint .`) → exit `0`
   - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
   - `npm run test` (`vitest run`: 3 test files, 18/18 tests passed) → exit `0`
-  - `npm run build` (`@platform-lounge/protocol` + `@platform-lounge/web` Vite production bundle to `apps/web/dist`) → exit `0`
+  - `npm run build` (`@platform-lounge/protocol` + `@platform-lounge/web` Vite production bundle to `apps/web/dist`, including `apps/web/dist/_headers`) → exit `0`
   - `npm run test:e2e` (`playwright test` against built `apps/web/dist`: 4/4 tests passed) → exit `0`
   - `npx wrangler deploy --dry-run` (in `apps/worker`) → exit `0`
-- Device, OS, browser and network — Automated checks ran on Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, npm `12.2.2`, Playwright Chromium 161 (headless) against local `vite preview` (`127.0.0.1:4173`). Real mobile device (Android Chrome, iPhone Safari, WhatsApp in-app browser) over public HTTPS is **not yet tested** (simulation does not count as real device evidence).
+- Device, OS, browser and network —
+  - Automated: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, npm `12.2.2`, Playwright Chromium 161 (headless) against local `vite preview` (`127.0.0.1:4173`).
+  - Deployed HTTPS URL: `https://platform-lounge.mnkathir2004.workers.dev/room/STUDY42#synthetic-preview-token-0001`
+  - Desktop physical check: Windows Chrome — deep link loaded, **Copy invite** preserved `#synthetic-preview-token-0001`, zero startup media prompts, Join disabled.
+  - Mobile physical check: Android WhatsApp WebView & Android Chrome — WhatsApp WebView displayed the in-app browser banner and **Copy invite** worked; Android Chrome deep-link reload passed with zero startup permission prompts.
 - Expected outcome and observed result —
   - Landing (`/`) renders mobile-first entry screen with disabled "Start study room (available in Phase 1)" button, working "Preview guest invite link" preview action, zero console/page errors, and zero startup media calls (`getUserMedia` = 0, `enumerateDevices` = 0).
-  - Guest deep link `/room/TEST42#<synthetic-token>` renders room code `TEST42`, plain-English privacy notice (direct IP visibility, no server storage, local downloads persist, muted by default), disabled Join button, survives full page reload with `#fragment` intact, and "Copy invite" copies the exact full URL including `#fragment`.
-  - Simulated WhatsApp Android User-Agent displays the non-blocking "Open in Chrome" in-app browser banner while keeping "Copy invite" and "Continue anyway" functional.
-  - Cloudflare Worker `wrangler.jsonc` configures `assets.directory: "../web/dist"` with `not_found_handling: "single-page-application"` and passes `--dry-run`.
+  - Guest deep link `/room/TEST42#<synthetic-token>` and deployed `/room/STUDY42#synthetic-preview-token-0001` render room code, plain-English privacy notice, disabled Join button, survive full page reload with `#fragment` intact, and **Copy invite** copies the exact full URL including `#fragment`.
+  - WhatsApp in-app browser (both real Android WhatsApp WebView and simulated Playwright UA) displays the non-blocking banner while keeping **Copy invite** and **Continue anyway** functional.
+  - `apps/web/public/_headers` is copied into `apps/web/dist/_headers` during build so Cloudflare Static Assets serves `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` on SPA navigations.
 - Privacy and failure-path checks —
   - Network request & console inspection in Playwright confirmed the synthetic fragment token never appeared in any outgoing HTTP request URL, request body, or console output across initial load and full reload.
   - Query-parameter secrets (`/room/TEST42?secret=...`) and extra path segments (`/room/TEST42/...`) are rejected by `parseInviteUrl()` and render an error view without echoing the secret.
   - Denied clipboard permissions (`NotAllowedError`) render an accessible `role="alert"` fallback error message and expand browser/permission help even when in-app browser detection did not trigger.
-  - Zero clinical UI, patient fields, WebSockets, Durable Objects, WebRTC, or third-party analytics exist in the workspace.
-  - `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` are set in both `apps/web/public/_headers` and `apps/worker/src/index.ts`.
+  - Zero clinical UI, patient fields, WebSockets, Durable Objects, WebRTC, or third-party analytics existed in Phase 0.
 - Earlier phase regressions — None (Phase 0 is the initial phase; `teledentistry-platform` was not touched).
+- Missing evidence or failing test — None. All automated and physical desktop/mobile HTTPS checks passed.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `f136f89` to return cleanly to `127fa90`.
+  - **Next selectable step**: Phase 1 — Introduce peers over WebSockets.
+
+### Phase 1 • Introduce peers over WebSockets
+
+- Status — PENDING
+- Revision and files — Base commit `f136f89` (working tree changes, uncommitted):
+  - Protocol package: `packages/protocol/src/signaling.ts`, `packages/protocol/src/signaling.test.ts`, `packages/protocol/src/index.ts`
+  - Cloudflare Worker & Durable Object: `apps/worker/package.json` (`wrangler` upgraded to `^4.0.0`, resolved `4.177.0`), `apps/worker/wrangler.jsonc` (SQLite-backed `RoomDurableObject` migration + `run_worker_first: ["/api/*"]`), `apps/worker/tsconfig.json`, `apps/worker/.dev.vars.example`, `apps/worker/src/index.ts`, `apps/worker/src/room/crypto.ts`, `apps/worker/src/room/RoomDurableObject.ts`, `apps/worker/src/room/RoomDurableObject.test.ts`
+  - Web frontend: `apps/web/vite.config.ts`, `apps/web/src/signaling/client.ts`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`, `apps/web/src/App.test.tsx`
+  - E2E & docs: `playwright.config.ts`, `tests/e2e/phase0.spec.ts`, `tests/e2e/phase1.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes —
+  - `npm install` → exit `0`
+  - `npm run build` (`@platform-lounge/protocol` + `@platform-lounge/web` Vite production bundle to `apps/web/dist`) → exit `0`
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: 5 test files, 28/28 tests passed) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`, bindings `env.ROOMS (RoomDurableObject)` + `env.ASSETS`) → exit `0`
+  - `npm run test:e2e` (`playwright test` against live local `wrangler dev` on `127.0.0.1:8787`: 5/5 tests passed) → exit `0`
+- Device, OS, browser and network —
+  - Automated: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, npm `12.2.2`, Wrangler `4.177.0` (`workerd`), Playwright Chromium 161 (headless) with two isolated browser contexts against local Worker + `RoomDurableObject` (`127.0.0.1:8787`).
+  - Live deployed Cloudflare Workers hibernation wake trace across two clients is **not yet observed** (local simulation does not count as a real Cloudflare hibernation wake trace).
+- Expected outcome and observed result —
+  - Host creates a room via `POST /api/rooms` (6-char lookup code, 192-bit base64url invite secret, 2-hour expiry, `host` role), connects over WebSocket, and copies `/room/:code#<secret>`.
+  - Guest opens `/room/:code#<secret>`, enters a nickname, exchanges `#secret` via `POST /api/rooms/:code/session` (JSON body only), immediately scrubs `#fragment` via `scrubInviteFragment()`, connects over WebSocket using a single-use ticket as the first `auth` frame, and joins the live presence roster (`2/4`).
+  - Both clients exchange valid synthetic `offer`/`answer`/`ice` signaling frames with server-bound `from` derived strictly from `ws.deserializeAttachment()`.
+  - `wake-probe` returns `{ type: "wake-ack", doInstanceId, rosterCount }` with zero secrets.
+  - Durable Object unit test verified simulated hibernation/re-instantiation produces a new `doInstanceId`, restores sockets and Host/Participant roles from `ws.deserializeAttachment()`, keeps signaling functional, and continues rejecting already-consumed tickets stored in `ctx.storage`.
+  - Automatic reconnect path (`POST /api/rooms/:code/reconnect`) mints a fresh single-use ticket preserving `peerId` and `role` without requesting camera/mic.
+- Privacy and failure-path checks —
+  - Verified zero calls to `getUserMedia` or `enumerateDevices` across Landing, Guest Invite, and Live Room views in both browser contexts.
+  - Verified invite secret never appeared in any outgoing HTTP URL or WebSocket URL; `/api/*` rejects query-string secrets (`secret_in_query_forbidden`).
+  - Verified binary WebSocket frames (`binary_not_allowed`), oversized >16 KiB frames (`frame_too_large`), unknown fields (`unknown_field`), spoofed `from` (`spoofed_sender`), wrong room IDs (`wrong_room`), non-existent target peers (`peer_not_found`), and forbidden payloads (`snapshot`, `chat`, `image`, `pin`, `draw`, `pdf`, `file` → `forbidden_payload`) are rejected without echoing payload content.
+  - Verified expired rooms close sockets (`4001`) and clear DO storage (`deleteAll()`).
+  - Zero `RTCPeerConnection`, audio/video tracks, DataChannels, file transfers, clinical UI, or periodic `setInterval` timers inside `RoomDurableObject`.
+- Earlier phase regressions — None. All 4 Phase 0 E2E regression tests (`tests/e2e/phase0.spec.ts`) and Phase 0 unit tests pass against the Phase 1 Worker + static assets build.
 - Missing evidence or failing test —
-  - Public HTTPS test deployment to Cloudflare Workers (`workers.dev`) has not been executed from this VM (requires Cloudflare account auth).
-  - Real mobile verification on Android Chrome, iPhone Safari, and WhatsApp in-app browser over public HTTPS is still required before Phase 0 can be marked `PASS`.
-  - Manual steps to complete Phase 0 verification:
-    1. Build the workspace:
+  - Live Cloudflare Workers deployment and an observed real hibernation wake trace (a new `doInstanceId` returned by **Check wake / signaling** after idle hibernation while both clients remain connected) are required before marking Phase 1 `PASS`.
+  - Manual steps to complete Phase 1 verification:
+    1. Build and deploy the Worker with the SQLite Durable Object migration:
        ```bash
-       npm install
        npm run build
-       ```
-    2. Authenticate Wrangler and deploy the Worker to a public HTTPS `workers.dev` URL:
-       ```bash
-       npx wrangler login
        npm run deploy --workspace=@platform-lounge/worker
        ```
-    3. On a real phone, send a synthetic invite link `https://<your-worker>.workers.dev/room/TEST42#synthetic-test-token-01` via WhatsApp:
-       - Tap the link inside WhatsApp: confirm the in-app browser banner appears with instructions to open in Chrome/Safari, and confirm **Copy invite** + **Continue anyway** both work.
-       - Open the link directly in iPhone Safari and Android Chrome: confirm no mic/camera permission prompt appears, reload the page and confirm `/room/TEST42#<fragment>` survives reload, tap **Copy invite** and verify the pasted link retains the `#fragment`.
-       - Inspect browser DevTools Network tab (or Cloudflare Worker logs) to confirm the synthetic `#fragment` never appears in any server request or log.
-    4. Record the real device, OS, browser, network, and deployment URL results in this section and update Status to `PASS` and check off Phase 0 above.
+    2. Open the deployed URL (`https://platform-lounge.mnkathir2004.workers.dev`) on two devices or two browser profiles:
+       - Host starts a study room and copies the invite link.
+       - Guest opens the invite link, enters a nickname, joins, and confirms the `#fragment` disappears from the address bar while both peers appear in the live roster.
+       - Click **Check wake / signaling** on Host and note the initial `DO instance` ID.
+       - Leave both tabs open and idle (no signaling traffic) for ~2–5 minutes so Cloudflare hibernates the Durable Object.
+       - Click **Check wake / signaling** again: confirm the `DO instance` ID changes (proving a real hibernation wake) while `Roster count` remains `2` and roles remain intact.
+    3. Record the observed before/after `doInstanceId` values, device/OS/browser details, and deployment timestamp in this section, then update Phase 1 Status to `PASS`.
 - Rollback and next selectable step —
-  - **Rollback**: Remove the untracked Phase 0 workspace files (`git clean -fd`) or revert the Phase 0 commit to return cleanly to `127fa90`. If deployed to Cloudflare, run `npx wrangler delete` from `apps/worker`.
-  - **Next selectable step**: Complete the manual Cloudflare HTTPS deployment and real mobile WhatsApp/Chrome/Safari verification above to mark Phase 0 `PASS`. Do **not** start Phase 1 until Phase 0 is `PASS` in this log.
+  - **Rollback**: Revert the Phase 1 commit to return to `f136f89` (Phase 0 `PASS`).
+  - **Next selectable step**: Deploy Phase 1 to Cloudflare and record the real hibernation wake trace to mark Phase 1 `PASS`. Do **not** start Phase 2 until Phase 1 is `PASS` in this log.

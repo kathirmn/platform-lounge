@@ -1,28 +1,134 @@
+import { hasQuerySecret, isValidRoomCode } from '@platform-lounge/protocol';
+import { generateRoomCode } from './room/crypto.js';
+import { RoomDurableObject } from './room/RoomDurableObject.js';
+
+export { RoomDurableObject };
+
 export interface Env {
   ASSETS: Fetcher;
+  ROOMS: DurableObjectNamespace;
+}
+
+const API_ROOM_SESSION_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/session$/;
+const API_ROOM_RECONNECT_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/reconnect$/;
+const API_ROOM_WS_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/ws$/;
+
+function apiError(code: string, status: number): Response {
+  return new Response(JSON.stringify({ error: code }), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+function withPrivacyHeaders(response: Response): Response {
+  if (response.status === 101) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set('Referrer-Policy', 'no-referrer');
+  headers.set('X-Content-Type-Options', 'nosniff');
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 /**
- * Phase 0 Cloudflare Worker entrypoint.
+ * Phase 1 Cloudflare Worker entrypoint.
  *
- * Serves the built SPA static assets via Cloudflare Workers Static Assets with
- * `not_found_handling: "single-page-application"` configured in wrangler.jsonc.
- * No signaling, WebSockets, or Durable Objects exist in Phase 0.
- *
- * Note: URL fragments (`#secret`) are never sent to the server by browsers, and
- * this worker must never log query strings or invite parameters.
+ * Routes `/api/rooms*` to per-room SQLite-backed Durable Objects for WebSocket
+ * signaling, and serves built SPA static assets for all other routes.
+ * Never logs invite secrets, tickets, or raw client IP addresses.
  */
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const response = await env.ASSETS.fetch(request);
-    const headers = new Headers(response.headers);
-    headers.set('Referrer-Policy', 'no-referrer');
-    headers.set('X-Content-Type-Options', 'nosniff');
+    const url = new URL(request.url);
 
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    if (url.pathname.startsWith('/api/')) {
+      // Reject any attempt to pass invite secrets or tickets via URL query params.
+      if (hasQuerySecret(url) || url.searchParams.has('ticket')) {
+        return apiError('secret_in_query_forbidden', 400);
+      }
+
+      if (url.pathname === '/api/rooms' && request.method === 'POST') {
+        let nickname: unknown;
+        try {
+          const parsed = (await request.json()) as { nickname?: unknown };
+          nickname = parsed?.nickname;
+        } catch {
+          nickname = undefined;
+        }
+
+        // Retry room code generation up to 3 times on rare collision.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const roomCode = generateRoomCode(6);
+          const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+          const response = await stub.fetch('https://room.internal/internal/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ roomCode, nickname }),
+          });
+          if (response.status !== 409) {
+            return withPrivacyHeaders(response);
+          }
+        }
+        return apiError('room_allocation_failed', 503);
+      }
+
+      const sessionMatch = API_ROOM_SESSION_RE.exec(url.pathname);
+      if (sessionMatch && request.method === 'POST') {
+        const roomCode = (sessionMatch[1] ?? '').toUpperCase();
+        if (!isValidRoomCode(roomCode)) {
+          return apiError('invalid_room_code', 400);
+        }
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        const response = await stub.fetch('https://room.internal/internal/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: request.body,
+        });
+        return withPrivacyHeaders(response);
+      }
+
+      const reconnectMatch = API_ROOM_RECONNECT_RE.exec(url.pathname);
+      if (reconnectMatch && request.method === 'POST') {
+        const roomCode = (reconnectMatch[1] ?? '').toUpperCase();
+        if (!isValidRoomCode(roomCode)) {
+          return apiError('invalid_room_code', 400);
+        }
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        const response = await stub.fetch('https://room.internal/internal/reconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: request.body,
+        });
+        return withPrivacyHeaders(response);
+      }
+
+      const wsMatch = API_ROOM_WS_RE.exec(url.pathname);
+      if (wsMatch && request.method === 'GET') {
+        const roomCode = (wsMatch[1] ?? '').toUpperCase();
+        if (!isValidRoomCode(roomCode)) {
+          return apiError('invalid_room_code', 400);
+        }
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        return stub.fetch('https://room.internal/internal/ws', {
+          method: 'GET',
+          headers: request.headers,
+        });
+      }
+
+      return apiError('not_found', 404);
+    }
+
+    const assetResponse = await env.ASSETS.fetch(request);
+    return withPrivacyHeaders(assetResponse);
   },
 } satisfies ExportedHandler<Env>;
