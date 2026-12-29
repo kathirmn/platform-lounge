@@ -9,7 +9,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [x] Phase 2 — Make voice and page delivery reliable (`PASS` — automated local & live deployed checks passed; physical two-machine acoustic check deferred to Phase 3 phone check after mobile permission handling fix)
 - [ ] Phase 3 — Pair the phone as a private accessory (`PENDING` — 3A–3D local & live deployed automated checks pass; awaiting single combined physical phone + laptop check)
 - [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
-- [ ] Phase 5 — Connect four people and recover failures
+- [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5B local & live deployed automated checks pass; awaiting physical 4-device Wi-Fi/hotspot check; 5C–5D not started)
 - [ ] Phase 6 — Scan a set of pages and pilot the app
 - [ ] Phase 7 — Expand only after repeat use
 
@@ -301,3 +301,32 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Physical verification — PENDING. Reload both clients, pair Windows Chrome on Wi-Fi with Android Chrome on 5G+, and allow the rear camera. Record peer, ICE and gathering states on both screens. If blocked, check for Link failed and no black preview, join the same Wi-Fi and tap Retry link. If switching networks closed signaling, pair with a fresh QR. Confirm Live, moving video, Capture page into a private draft and revoke. Repeat with Retry from the other device. STUN cannot guarantee a direct cross-network path.
 - Rollback and next step — Revert the companion recovery commit to restore `450ae18` and redeploy both web and Worker together. Complete the remaining physical Phase 4 checks before advancing.
 - Follow-up for `e5ea883` — Physical retest deferred until after Phase 5C TURN. No same-Wi-Fi result was supplied. Phase 5A–5B explicitly selected with Phase 4 physical verification still pending.
+
+### Phase 5A–5B • Group delivery & LAN Turbo
+
+- Status — PENDING solely for the physical 4-device Wi-Fi/hotspot check. Automated local and live deployed checks: PASS.
+- Revision and files — Merged to `main` as `9f844fffaf82a5399558d7cb655c0b759d61e5ee`. Feature work is `b39c9a5`, first merged through pull request 1 as `92baec5`. Verification fix is `2600fa3`: `packages/rtc/src/peerConnection.ts`, `packages/rtc/src/companionConnection.ts`, `apps/worker/src/buildInfo.ts`. Live build `phase5ab-20261229-02`.
+- Regression found and fixed —
+  - The first full E2E run on `b39c9a5` exited 1 (11/12). `phase4ab.spec.ts` timed out waiting for `Channel ready`, then failed 6 of 10 repeats.
+  - It predates Phase 5: a two-browser probe also failed on `e5ea883` (3 of 12 in one run, 0 of 16 in another).
+  - In failed links, the offerer trickled its first `mid0` host candidates under a different ICE ufrag from its offer, and one side stayed in `checking`. `iceCandidatePoolSize: 2` was the trigger. Without it the probe connected 40/40, against 23/25 for the unchanged control run alongside.
+  - Pooling is now off for student and companion links. The companion link had the same setting, but no companion failure was reproduced or attributed to it.
+- Actual commands and exit codes (final code, run serially) —
+  - `npm ci` → exit `0`
+  - `npm run lint` → exit `0`
+  - `npm run build` → exit `0`
+  - `npm run typecheck` → exit `0`. On a clean clone it exits `2` if run before `build`, because workspace types resolve from `dist/`.
+  - `npm run test` → exit `0` (79/79 tests, 18 files)
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` → exit `0`
+  - `npx playwright test --workers=1` → exit `0` (12/12, Phase 0–5B)
+  - `npx playwright test tests/e2e/phase4ab.spec.ts --workers=1 --repeat-each=15` → exit `0` (15/15)
+  - `git push origin main` → exit `0`; Cloudflare Workers build succeeded
+  - `curl -fsS https://platform-lounge.mnkathir2004.workers.dev/api/health` → exit `0`: `{"ok":true,"phase":"5A-5B","buildId":"phase5ab-20261229-02"}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase5ab.spec.ts --workers=1` → exit `0` (1/1)
+  - Same `E2E_BASE_URL`, `npx playwright test tests/e2e/phase4ab.spec.ts --workers=1 --repeat-each=5` → exit `0` (5/5)
+- Device, OS, browser and network — Ubuntu 24.04.5, Node `v22.23.4`, npm `10.9.9`, Wrangler `4.177.0`, Playwright `1.66.1` Chromium 161. All browsers ran on one machine on Wi-Fi with fake media devices. This is not a real multi-device result.
+- Expected outcome and observed result — Four students formed six links with audio received on every link, plus one private phone. A fifth student was refused with `room_full`. One damaged page transfer was retried for that friend only. Ink and the four-way reveal reached everyone. Likely-local labels appeared only with supporting evidence and cleared for a mixed route; the test supplies those route statistics. One student's signaling drop left the other links and phone preview up.
+- Privacy and failure-path checks — No study payloads crossed signaling, and friends received no phone preview video. The live Phase 5 test recorded zero console errors, with no overflow on the student (`1280×800`) and phone (`390×844`) pages. A separate live check of the home and room pages at both sizes also found zero console errors and `0px` horizontal overflow.
+- Earlier phase regressions — None remaining. Phase 0–4D tests pass locally.
+- Missing evidence — PENDING: physical 4-device check. Join four real devices on one Wi-Fi network and share a page, ink and voice across all six links. Move one device to a hotspot and confirm its label stops claiming a local link and it either recovers or shows an actionable failure. Record devices, browsers and results. Without TURN, some cross-network links may not connect.
+- Rollback and next selectable step — Revert `2600fa3` to restore build `phase5ab-20261229-01`, or also `git revert -m 1 92baec5` to remove Phase 5A–5B. Next selectable step is Phase 5C, only on explicit selection. Phase 5C and 5D were not started.
