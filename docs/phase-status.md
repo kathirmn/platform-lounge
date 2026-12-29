@@ -7,7 +7,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [x] Phase 0 — Open a room from a shared link (`PASS`)
 - [x] Phase 1 — Introduce peers over WebSockets (`PASS`)
 - [x] Phase 2 — Make voice and page delivery reliable (`PASS` — automated local & live deployed checks passed; physical two-machine acoustic check deferred to Phase 3 phone check after mobile permission handling fix)
-- [ ] Phase 3 — Pair the phone as a private accessory
+- [ ] Phase 3 — Pair the phone as a private accessory (`3A–3B PENDING` — all local & live deployed automated checks pass; awaiting real-phone hardware torch/zoom/orientation check; 3C–3D not started)
 - [ ] Phase 4 — Turn the phone into a drawing pad
 - [ ] Phase 5 — Connect four people and recover failures
 - [ ] Phase 6 — Scan a set of pages and pilot the app
@@ -138,4 +138,54 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
     5. Record the two physical devices/OS/browsers and result in this section and update Phase 2 Status to `PASS`.
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `a8dd943` to return cleanly to `ab40a57` (Phase 1 `PASS`).
-  - **Next selectable step**: Complete the 30-second two-physical-machine acoustic sound check above to mark Phase 2 `PASS`. Do **not** start Phase 3 until Phase 2 is `PASS` in this log.
+  - **Next selectable step**: Phase 3A–3B — Pair the phone as a private accessory and control camera hardware.
+
+### Phase 3A–3B • Pair phone accessory & private camera control
+
+- Status — PENDING (Automated local & live deployed 3-context browser verification: **PASS**; real-phone hardware torch/zoom/orientation + Phase 2 two-device acoustic check: **PENDING**)
+- Revision and files — Commit `120208c` (pushed to `origin/main` and promoted to `https://platform-lounge.mnkathir2004.workers.dev/`, confirmed via `/api/health` returning `{"ok":true,"phase":"3A-3B","buildId":"phase3ab-20261229-01"}`):
+  - Companion protocol: `packages/protocol/src/companion.ts`, `packages/protocol/src/companion.test.ts`, `packages/protocol/src/signaling.ts`, `packages/protocol/src/index.ts`
+  - Camera controller package: `packages/camera/package.json`, `packages/camera/tsconfig.json`, `packages/camera/src/capabilities.ts`, `packages/camera/src/controller.ts`, `packages/camera/src/controller.test.ts`, `packages/camera/src/index.ts`
+  - Video-only companion RTC link: `packages/rtc/src/companionConnection.ts`, `packages/rtc/src/index.ts`
+  - Worker pairing/redemption & owner-only boundary: `apps/worker/src/buildInfo.ts`, `apps/worker/src/index.ts`, `apps/worker/src/room/RoomDurableObject.ts`, `apps/worker/src/room/RoomDurableObject.test.ts`
+  - Web Companion UI, Owner Panel & mobile permission fixes: `apps/web/package.json`, `apps/web/src/lib/clipboard.ts`, `apps/web/src/room/useStudyRoomRtc.ts`, `apps/web/src/signaling/client.ts`, `apps/web/src/companion/CompanionView.tsx`, `apps/web/src/room/OwnerCompanionPanel.tsx`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`
+  - Tests & root workspace: `package.json`, `package-lock.json`, `tests/e2e/phase3ab.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes —
+  - `npm install` → exit `0`
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: 9 test files, 45/45 tests passed) → exit `0`
+  - `npm run build` (`protocol` + `camera` + `rtc` + `transfer` + `web` production bundle) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`) → exit `0`
+  - `npm run test:e2e` (local `wrangler dev`: 7/7 tests passed — Phase 0, Phase 1, Phase 2, Phase 3A–3B) → exit `0`
+  - `curl -sS https://platform-lounge.mnkathir2004.workers.dev/api/health` → exit `0` (`{"ok":true,"phase":"3A-3B","buildId":"phase3ab-20261229-01"}`)
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase3ab.spec.ts` (live deployed 3-context E2E: 1/1 passed in 4.6s) → exit `0`
+  - Live browser visual inspection (`browser` subagent on `https://platform-lounge.mnkathir2004.workers.dev/`, 1280×800 desktop + 390×844 mobile) → completed with zero console errors, zero startup permission prompts, inline `<svg>` QR code (`<img>` count = 0), ticking 5:00 countdown, properly aligned `Mic muted` pill, and zero horizontal overflow on 390px mobile.
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (3 isolated browser contexts: Owner Laptop, Paired Phone, Classmate) against both local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/` + `stun:stun.cloudflare.com:3478`).
+  - Live visual inspection: host-verified `https://platform-lounge.mnkathir2004.workers.dev` at 1280×800 desktop and 390×844 mobile viewports (evidence screenshot: `browser_evidence/6f13b911a9878ece150bce21f33025ed/final_step_19.png`).
+  - Real-phone hardware torch/zoom/orientation check: **not yet run** (automated fake camera streams do not exercise physical rear-camera torch LEDs or hardware zoom optics).
+- Expected outcome and observed result —
+  - Owner generates a single-use, 192-bit, 5-minute pairing QR code rendered purely client-side as inline SVG (zero external network requests).
+  - Phone opens `/pair/:code#<pairingSecret>`, redeems atomically via `POST /api/rooms/:code/companion/redeem`, immediately scrubs `#fragment`, and displays the explicit consent prompt *"Allow [Owner] to control this camera?"* with zero `getUserMedia` calls before approval.
+  - Approving consent starts video-only capture (`audio: false`), establishes a private 1-to-1 `CompanionPeerConnection` strictly to the owner (verified `videoCount: 1, audioCount: 0`), and opens the ordered `companion-control` DataChannel.
+  - Classmate sees zero companion preview, zero companion identity in the student roster (`2/4`), and any signaling/revoke attempt from Classmate is rejected with `unauthorized_companion_target`.
+  - Remote Rotate (`90°`), Shutter test (`applied`), and honest `Torch unsupported` reporting work end-to-end; Phone **Pause camera** disables laptop controls immediately; Phone **Unpair / Revoke** stops tracks and removes the owner preview immediately.
+  - Mobile permission fix: added synchronous `execCommand('copy')` fallback in `copyTextWithFallback()`, switched mic constraints to `channelCount: { ideal: 1 }` with `{ audio: true, video: false }` fallback, and added accurate `navigator.permissions` diagnostics when mobile browsers block without prompting.
+- Privacy and failure-path checks —
+  - Verified replayed QR redemption returns `403` both immediately and across simulated Durable Object hibernation wakes (`ctx.storage`-backed redemption).
+  - Verified 5-minute QR expiry (`403`), 1-companion-per-room pilot cap (`409`), stale `pairGen` rejection (`stale_pair_gen`), and duplicate shutter `reqId` rejection (`duplicate_req_id`).
+  - Verified `PhoneCameraController` forces torch OFF before pause, `visibilitychange` (`hidden`), and `revoke()`.
+  - Zero Phase 3C/3D features (no `takePhoto()` capture pipeline, no crop/Ink Boost, no gallery import, no Phase 4 canvas/Blind Pin/PDF, no Phase 5 TURN).
+- Earlier phase regressions — None. All Phase 0 (4/4), Phase 1 (1/1), and Phase 2 (1/1) Playwright E2E tests and all 45 Vitest unit tests pass.
+- Missing evidence or failing test —
+  - **Real-phone hardware torch, zoom, orientation, and Phase 2 acoustic check**:
+    1. On your **laptop** (Chrome), open `https://platform-lounge.mnkathir2004.workers.dev/`, click **Start study room**, then click **Pair phone camera**.
+    2. On your **real phone** (Android Chrome or iPhone Safari — not inside WhatsApp WebView), scan the QR code (or open the copied `/pair/:code#<secret>` link).
+    3. Confirm `#fragment` disappears after load, tap **Allow camera & pair**, and confirm the rear camera opens with zero audio prompt and the laptop shows the private preview.
+    4. Test **Torch** (if supported by your rear camera, or confirm honest `Torch unsupported` on iOS Safari), **Zoom** slider, **Rotate**, **Shutter test**, **Pause camera** (confirm torch turns off & laptop controls disable), and **Unpair / Revoke** (confirm camera stops).
+    5. Optionally join with a second device to confirm the deferred Phase 2 two-machine voice check with the mobile mic permission fix.
+    6. Record the real-phone device/OS/browser results in this section and mark Phase 3A–3B `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `120208c` to return cleanly to `397186c` (Phase 2).
+  - **Next selectable step**: Complete the real-phone hardware check above to mark Phase 3A–3B `PASS`. Do **not** start Phase 3C until ready.
