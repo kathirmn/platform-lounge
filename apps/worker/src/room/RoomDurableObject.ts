@@ -19,7 +19,16 @@ import {
   type ServerErrorMessage,
   type ServerSignalingMessage,
   type SignalingErrorCode,
+  type ClientTurnFallbackRequestMessage,
+  type TurnDeniedCode,
 } from '@platform-lounge/protocol';
+import type { ReserveResult } from '../budget/BudgetDurableObject.js';
+import {
+  TurnProviderError,
+  createTurnProvider,
+  type TurnCredentials,
+  type TurnEnv,
+} from '../turn/provider.js';
 import {
   constantTimeEqual,
   generatePeerId,
@@ -32,6 +41,18 @@ export interface RoomMeta {
   readonly inviteHash: string;
   readonly hostId: string;
   readonly createdAt: number;
+  readonly expiresAt: number;
+  /** Relay fallback is allowed only in Auto, which is also the default. */
+  readonly networkMode?: 'auto' | 'direct-only';
+}
+
+export interface RoomEnv extends TurnEnv {
+  readonly BUDGET?: DurableObjectNamespace;
+}
+
+/** When a pair last received credentials. The credentials themselves are never stored. */
+interface TurnGrantRecord {
+  readonly issuedAt: number;
   readonly expiresAt: number;
 }
 
@@ -98,6 +119,12 @@ export type SocketAttachment =
       readonly pairGen?: number;
     };
 
+type AuthenticatedAttachment = Extract<SocketAttachment, { authenticated: true }>;
+
+type PairAuthorization =
+  | { ok: true; target: { ws: WebSocket; attachment: AuthenticatedAttachment } }
+  | { ok: false; code: SignalingErrorCode; message: string };
+
 interface RateLimitState {
   windowStart: number;
   count: number;
@@ -110,6 +137,25 @@ const SESSION_PREFIX = 'session:';
 const PAIR_PREFIX = 'pair:';
 const RATE_LIMIT_WINDOW_MS = 10_000;
 const RATE_LIMIT_MAX_MESSAGES = 60;
+export const BUDGET_OBJECT_NAME = 'global-budget';
+const TURN_GRANT_PREFIX = 'turn-grant:';
+const TURN_COALESCE_MS = 10_000;
+// Clients renew at 80% of the TTL. Allow a little clock skew, but not early draining.
+const RENEWAL_OPENS_AT = 0.7;
+
+const TURN_DENIED_MESSAGES: Record<TurnDeniedCode, string> = {
+  unauthorized: 'This relay request is not allowed for that device.',
+  room_not_auto: 'This room allows direct connections only.',
+  turn_disabled: 'Relay connections are switched off right now.',
+  turn_unavailable: 'Relay connections are not available on this server.',
+  budget_exhausted: 'The relay allowance for this month is used up.',
+  budget_restricted: 'Relay capacity is reserved for links that already use it.',
+  meter_unavailable: 'Relay usage could not be checked, so no relay was started.',
+  rate_limited: 'Too many relay attempts. Wait a few minutes before trying again.',
+  renewal_not_eligible: 'This relay cannot be renewed yet.',
+  duplicate_request: 'This relay request was already handled.',
+  provider_error: 'The relay service did not respond.',
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -170,9 +216,12 @@ export class RoomDurableObject {
   private readonly rateLimits = new WeakMap<WebSocket, RateLimitState>();
   private readonly supersededSockets = new WeakSet<WebSocket>();
   private readonly activePeers = new Map<string, PeerInfo>();
+  private readonly turnInFlight = new Set<string>();
+  private readonly env: RoomEnv;
 
-  constructor(ctx: DurableObjectState) {
+  constructor(ctx: DurableObjectState, env: RoomEnv = {}) {
     this.ctx = ctx;
+    this.env = env;
     this.doInstanceId = generateSecretToken(6);
 
     if (
@@ -1120,65 +1169,20 @@ export class RoomDurableObject {
         return;
       }
 
+      case 'turn-fallback-request': {
+        await this.handleTurnFallback(ws, attachment, msg, meta);
+        return;
+      }
+
       case 'offer':
       case 'answer':
       case 'ice': {
-        if (msg.to === attachment.peerId) {
-          sendError(ws, 'peer_not_found', 'Cannot forward signaling messages to yourself.');
+        const authorized = await this.authorizePair(attachment, msg.to);
+        if (!authorized.ok) {
+          sendError(ws, authorized.code, authorized.message);
           return;
         }
-
-        const compState = await this.getCompanionState();
-
-        // Companion sender may ONLY signal its bound owner with an active non-revoked pairGen.
-        if (attachment.role === 'companion') {
-          if (
-            !attachment.pairGen ||
-            attachment.pairGen <= compState.revokedUpToGen ||
-            compState.active?.pairGen !== attachment.pairGen
-          ) {
-            sendError(ws, 'stale_pair_gen', 'Companion pairing generation is no longer active.');
-            return;
-          }
-          if (msg.to !== attachment.ownerPeerId) {
-            sendError(
-              ws,
-              'unauthorized_companion_target',
-              'Companion may only signal its paired owner.'
-            );
-            return;
-          }
-        }
-
-        const target = this.getAuthenticatedSockets().find(
-          ({ attachment: candidate }) =>
-            candidate.peerId === msg.to && candidate.roomCode === attachment.roomCode
-        );
-
-        if (!target) {
-          sendError(ws, 'peer_not_found', 'Target peer is not connected in this room.');
-          return;
-        }
-
-        // Non-owner classmates MUST NOT signal or control another student's companion.
-        if (target.attachment.role === 'companion') {
-          if (attachment.peerId !== target.attachment.ownerPeerId) {
-            sendError(
-              ws,
-              'unauthorized_companion_target',
-              'Only the paired owner may signal this companion camera.'
-            );
-            return;
-          }
-          if (
-            !target.attachment.pairGen ||
-            target.attachment.pairGen <= compState.revokedUpToGen ||
-            compState.active?.pairGen !== target.attachment.pairGen
-          ) {
-            sendError(ws, 'stale_pair_gen', 'Companion pairing generation is no longer active.');
-            return;
-          }
-        }
+        const { target } = authorized;
 
         if (msg.type === 'ice') {
           sendJson(target.ws, {
@@ -1200,6 +1204,209 @@ export class RoomDurableObject {
           });
         }
       }
+    }
+  }
+
+  /** One rule for who may signal whom, shared by SDP, ICE and relay requests. */
+  private async authorizePair(sender: AuthenticatedAttachment, to: string): Promise<PairAuthorization> {
+    const deny = (code: SignalingErrorCode, message: string): PairAuthorization => ({
+      ok: false,
+      code,
+      message,
+    });
+    if (to === sender.peerId) {
+      return deny('peer_not_found', 'Cannot forward signaling messages to yourself.');
+    }
+
+    const compState = await this.getCompanionState();
+    const isActiveGen = (pairGen?: number) =>
+      Boolean(pairGen) &&
+      (pairGen ?? 0) > compState.revokedUpToGen &&
+      compState.active?.pairGen === pairGen;
+
+    // Companion sender may ONLY signal its bound owner with an active non-revoked pairGen.
+    if (sender.role === 'companion') {
+      if (!isActiveGen(sender.pairGen)) {
+        return deny('stale_pair_gen', 'Companion pairing generation is no longer active.');
+      }
+      if (to !== sender.ownerPeerId) {
+        return deny('unauthorized_companion_target', 'Companion may only signal its paired owner.');
+      }
+    }
+
+    const target = this.getAuthenticatedSockets().find(
+      ({ attachment }) => attachment.peerId === to && attachment.roomCode === sender.roomCode
+    );
+    if (!target) {
+      return deny('peer_not_found', 'Target peer is not connected in this room.');
+    }
+
+    // Non-owner classmates MUST NOT signal or control another student's companion.
+    if (target.attachment.role === 'companion') {
+      if (sender.peerId !== target.attachment.ownerPeerId) {
+        return deny(
+          'unauthorized_companion_target',
+          'Only the paired owner may signal this companion camera.'
+        );
+      }
+      if (!isActiveGen(target.attachment.pairGen)) {
+        return deny('stale_pair_gen', 'Companion pairing generation is no longer active.');
+      }
+    }
+    return { ok: true, target };
+  }
+
+  private async budget<T>(path: string, body: object): Promise<T> {
+    const namespace = this.env.BUDGET;
+    if (!namespace) throw new Error('budget_unavailable');
+    const stub = namespace.get(namespace.idFromName(BUDGET_OBJECT_NAME));
+    const response = await stub.fetch(`https://budget.internal/internal/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error('budget_rejected');
+    return (await response.json()) as T;
+  }
+
+  /**
+   * Issues relay credentials for one failing pair. The grant is reserved before anything is
+   * minted, and only the two endpoints of that pair ever receive the result.
+   */
+  private async handleTurnFallback(
+    ws: WebSocket,
+    sender: AuthenticatedAttachment,
+    msg: ClientTurnFallbackRequestMessage,
+    meta: RoomMeta
+  ): Promise<void> {
+    const denyTo = (socket: WebSocket, targetPeerId: string, code: TurnDeniedCode) =>
+      sendJson(socket, {
+        v: PROTOCOL_VERSION,
+        type: 'turn-denied',
+        roomCode: meta.roomCode,
+        targetPeerId,
+        code,
+        message: TURN_DENIED_MESSAGES[code],
+      });
+
+    const authorized = await this.authorizePair(sender, msg.targetPeerId);
+    if (!authorized.ok) {
+      denyTo(ws, msg.targetPeerId, 'unauthorized');
+      return;
+    }
+    if ((meta.networkMode ?? 'auto') !== 'auto') {
+      denyTo(ws, msg.targetPeerId, 'room_not_auto');
+      return;
+    }
+
+    const { target } = authorized;
+    const pairGen = sender.pairGen ?? target.attachment.pairGen;
+    const pairKey =
+      [sender.peerId, target.attachment.peerId].sort().join(':') + (pairGen ? `:g${pairGen}` : '');
+
+    // Both ends of a failed link usually ask at once. One request serves them both.
+    if (this.turnInFlight.has(pairKey)) return;
+    this.turnInFlight.add(pairKey);
+    try {
+      const now = Date.now();
+      const grantKey = `${TURN_GRANT_PREFIX}${pairKey}`;
+      const grant = await this.ctx.storage.get<TurnGrantRecord>(grantKey);
+      if (grant && now - grant.issuedAt < TURN_COALESCE_MS) return;
+
+      const denyPair = (code: TurnDeniedCode) => {
+        denyTo(ws, target.attachment.peerId, code);
+        denyTo(target.ws, sender.peerId, code);
+      };
+
+      const isRenewal = msg.reason === 'relay_renewal';
+      if (
+        isRenewal &&
+        (!grant ||
+          now >= grant.expiresAt ||
+          now < grant.issuedAt + (grant.expiresAt - grant.issuedAt) * RENEWAL_OPENS_AT)
+      ) {
+        denyTo(ws, target.attachment.peerId, 'renewal_not_eligible');
+        return;
+      }
+
+      const provider = createTurnProvider(this.env);
+      if (!provider || !this.env.BUDGET) {
+        denyPair('turn_unavailable');
+        return;
+      }
+
+      const [roomKey, requesterKey, pairHash, reservationId] = await Promise.all([
+        sha256Hex(`room:${meta.roomCode}:${meta.createdAt}`),
+        sha256Hex(`peer:${meta.roomCode}:${sender.peerId}`),
+        sha256Hex(`pair:${meta.roomCode}:${pairKey}`),
+        sha256Hex(`request:${meta.roomCode}:${pairKey}:${msg.requestId}`),
+      ]);
+
+      let reserved: ReserveResult;
+      try {
+        reserved = await this.budget<ReserveResult>('reserve', {
+          reservationId,
+          roomKey,
+          requesterKey,
+          pairKey: pairHash,
+          renewal: isRenewal,
+        });
+      } catch {
+        denyPair('turn_unavailable');
+        return;
+      }
+      if (!reserved.ok) {
+        denyPair(reserved.code);
+        return;
+      }
+      if (reserved.duplicate) {
+        denyTo(ws, target.attachment.peerId, 'duplicate_request');
+        return;
+      }
+
+      let credentials: TurnCredentials;
+      try {
+        credentials = await provider.mint();
+      } catch (err) {
+        // An unsettled reservation stays counted, so a failed call here only errs on caution.
+        const notIssued = err instanceof TurnProviderError && err.notIssued;
+        await this.budget('settle', { reservationId, issued: !notIssued }).catch(() => undefined);
+        denyPair('provider_error');
+        return;
+      }
+      await this.budget('settle', { reservationId, issued: true }).catch(() => undefined);
+
+      // The pair may have left or been revoked while the provider was answering.
+      const current = readAttachment(ws);
+      const stillAuthorized =
+        current?.authenticated && current.peerId === sender.peerId
+          ? await this.authorizePair(current, msg.targetPeerId)
+          : null;
+      if (!stillAuthorized?.ok || stillAuthorized.target.ws !== target.ws) return;
+
+      await this.ctx.storage.put(grantKey, {
+        issuedAt: now,
+        expiresAt: credentials.expiresAt,
+      } satisfies TurnGrantRecord);
+
+      for (const [socket, targetPeerId] of [
+        [ws, target.attachment.peerId],
+        [target.ws, sender.peerId],
+      ] as const) {
+        sendJson(socket, {
+          v: PROTOCOL_VERSION,
+          type: 'turn-credentials',
+          roomCode: meta.roomCode,
+          pairKey,
+          targetPeerId,
+          iceServers: credentials.iceServers,
+          ttlSeconds: credentials.ttlSeconds,
+          expiresAt: credentials.expiresAt,
+          isRenewal,
+        });
+      }
+    } finally {
+      this.turnInFlight.delete(pairKey);
     }
   }
 

@@ -11,6 +11,7 @@ import {
   type ReconnectSessionResponse,
   type ServerSignalingMessage,
   type SignalingErrorCode,
+  type TurnFallbackReason,
 } from '@platform-lounge/protocol';
 
 export type ConnectionState =
@@ -45,6 +46,7 @@ export interface SignalingCallbacks {
     pairGen: number;
     reason: string;
   }): void;
+  onTurn?(message: Extract<ServerSignalingMessage, { type: 'turn-credentials' | 'turn-denied' }>): void;
   onError(code: SignalingErrorCode | 'network_error', message: string): void;
 }
 
@@ -238,6 +240,10 @@ export class SignalingClient {
         case 'ice':
           this.callbacks.onSignal?.(msg);
           break;
+        case 'turn-credentials':
+        case 'turn-denied':
+          this.callbacks.onTurn?.(msg);
+          break;
         case 'error':
           this.callbacks.onError(msg.code, msg.message);
           break;
@@ -347,6 +353,26 @@ export class SignalingClient {
         type,
         roomCode: this.roomCode,
         pairGen,
+      })
+    );
+    return true;
+  }
+
+  public sendTurnRequest(targetPeerId: string, reason: TurnFallbackReason): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'turn-fallback-request',
+        roomCode: this.roomCode,
+        targetPeerId,
+        reason,
+        // randomUUID is missing on plain-HTTP origins.
+        requestId: Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) =>
+          b.toString(16).padStart(2, '0')
+        ).join(''),
       })
     );
     return true;

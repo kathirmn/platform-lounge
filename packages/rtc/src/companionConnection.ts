@@ -4,7 +4,9 @@ import {
   COMPANION_CONTROL_CHANNEL_LABEL,
   COMPANION_TRANSFER_CHANNEL_LABEL,
   type IceCandidatePayload,
+  type TurnFallbackReason,
 } from '@platform-lounge/protocol';
+import { TurnRecovery, type RelayCredentials, type RelayNotice } from './turnRecovery.js';
 import { DEFAULT_STUN_SERVERS, type PeerConnectionState } from './peerConnection.js';
 
 export type CompanionLinkSide = 'owner' | 'companion';
@@ -18,6 +20,8 @@ export interface CompanionDiagnostics {
 export interface CompanionPeerConnectionCallbacks {
   onDiagnostics?(states: CompanionDiagnostics): void;
   onSample?(sample: LinkSample): void;
+  onTurnRequest?(remotePeerId: string, reason: TurnFallbackReason): void;
+  onRelayNotice?(notice: RelayNotice | null): void;
   onSignalOffer(remotePeerId: string, sdp: string): void;
   onSignalAnswer(remotePeerId: string, sdp: string): void;
   onSignalIce(remotePeerId: string, candidate: IceCandidatePayload): void;
@@ -32,6 +36,7 @@ export interface CompanionPeerConnectionOptions {
   readonly remotePeerId: string;
   readonly iceServers?: readonly RTCIceServer[];
   readonly callbacks: CompanionPeerConnectionCallbacks;
+  readonly directGraceMs?: number;
   readonly peerConnectionFactory?: (config: RTCConfiguration) => RTCPeerConnection;
 }
 
@@ -57,6 +62,7 @@ export class CompanionPeerConnection {
   private state: PeerConnectionState = 'idle';
   private adapt?: (sample: LinkSample) => void;
   private stopMonitor?: () => void;
+  private readonly recovery: TurnRecovery;
   private closed = false;
   private operations = Promise.resolve();
   private waitingForAnswer = false;
@@ -67,10 +73,12 @@ export class CompanionPeerConnection {
     this.remotePeerId = options.remotePeerId;
     this.callbacks = options.callbacks;
 
+    const directServers = options.iceServers ?? [
+      ...DEFAULT_STUN_SERVERS,
+      { urls: 'stun:stun.l.google.com:19302' },
+    ];
     const config: RTCConfiguration = {
-      iceServers: options.iceServers
-        ? [...options.iceServers]
-        : [...DEFAULT_STUN_SERVERS, { urls: 'stun:stun.l.google.com:19302' }],
+      iceServers: [...directServers],
       // Keep candidate pooling off: Chromium can trickle pooled candidates under a stale
       // ICE ufrag, which leaves one side of the link stuck in "checking".
     };
@@ -78,9 +86,25 @@ export class CompanionPeerConnection {
     const factory =
       options.peerConnectionFactory ?? ((cfg: RTCConfiguration) => new RTCPeerConnection(cfg));
     this.pc = factory(config);
+    this.recovery = new TurnRecovery({
+      pc: this.pc,
+      directServers,
+      directGraceMs: options.directGraceMs,
+      request: (reason) => this.callbacks.onTurnRequest?.(this.remotePeerId, reason),
+      restart: () => {
+        // The laptop is always the offerer. The phone re-gathers when it answers.
+        if (this.side !== 'owner') return;
+        // An unanswered direct offer must not block the relay attempt.
+        this.waitingForAnswer = false;
+        this.pc.restartIce?.();
+        void this.startOffer(true);
+      },
+      onNotice: (notice) => this.callbacks.onRelayNotice?.(notice),
+    });
     this.bindEvents();
     if (options.callbacks.onSample) {
       this.stopMonitor = monitorLink(this.pc, (sample) => {
+        this.recovery.setRelayed(sample.route === 'relayed');
         options.callbacks.onSample?.(sample);
         this.adapt?.(sample);
         if (this.side === 'owner' && this.controlChannel?.readyState === 'open' &&
@@ -189,6 +213,21 @@ export class CompanionPeerConnection {
     });
   }
 
+  public applyTurnCredentials(credentials: RelayCredentials): void {
+    this.recovery.applyCredentials(credentials);
+  }
+
+  public denyTurn(message: string): void {
+    this.recovery.deny(message);
+  }
+
+  /** Drops relay servers for a fresh direct attempt. The laptop also sends the new offer. */
+  public retryDirect(): void {
+    if (this.closed) return;
+    this.recovery.resetToDirect();
+    void this.startOffer(true);
+  }
+
   public handleRemoteOffer(sdp: string): Promise<void> {
     return this.enqueue(async () => {
       if (this.side !== 'companion') return;
@@ -256,6 +295,7 @@ export class CompanionPeerConnection {
       return;
     }
     this.closed = true;
+    this.recovery.close();
     this.stopMonitor?.();
     clearTimeout(this.deadline);
     this.pendingIce.length = 0;
@@ -386,5 +426,8 @@ export class CompanionPeerConnection {
     }
     this.state = next;
     this.callbacks.onStateChange(next);
+    if (next === 'connected') this.recovery.connected();
+    else if (next === 'failed') this.recovery.failed();
+    else this.recovery.interrupted();
   }
 }

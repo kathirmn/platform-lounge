@@ -54,6 +54,12 @@ export {
   type ServerSignalingMessage,
   type ServerWakeAckMessage,
   type SignalingErrorCode,
+  type ClientTurnFallbackRequestMessage,
+  type ServerTurnCredentialsMessage,
+  type ServerTurnDeniedMessage,
+  type TurnDeniedCode,
+  type TurnFallbackReason,
+  type TurnIceServer,
 } from './signaling.js';
 
 export {

@@ -165,3 +165,22 @@ describe('sanitizeNickname', () => {
     expect(sanitizeNickname('a'.repeat(50)).length).toBe(32);
   });
 });
+
+describe('turn-fallback-request parsing', () => {
+  const base = {
+    v: 1, type: 'turn-fallback-request', roomCode: 'AB12CD',
+    targetPeerId: 'peer_target', reason: 'ice_failed', requestId: 'request-01',
+  };
+  const parse = (extra: object) => parseClientSignalingMessage(JSON.stringify({ ...base, ...extra }));
+
+  it('accepts the three reasons and nothing else', () => {
+    for (const reason of ['ice_failed', 'direct_timeout', 'relay_renewal']) {
+      expect(parse({ reason })).toMatchObject({ ok: true, message: { reason, targetPeerId: 'peer_target' } });
+    }
+    for (const bad of [{ reason: 'faster' }, { requestId: 'x' }, { requestId: 'a b c d e f' }, { targetPeerId: '' }]) {
+      expect(parse(bad)).toMatchObject({ ok: false, code: 'invalid_field' });
+    }
+    expect(parse({ from: 'peer_other' })).toMatchObject({ ok: false, code: 'spoofed_sender' });
+    expect(parse({ iceServers: [] })).toMatchObject({ ok: false, code: 'unknown_field' });
+  });
+});

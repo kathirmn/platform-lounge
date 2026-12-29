@@ -172,7 +172,7 @@ test.describe('Phase 3A-3B companion pairing and private camera control', () => 
       }
       await expect(ownerPage.getByTestId('owner-preview-video')).toHaveCount(0);
       await expect(ownerPage.getByTestId('remote-shutter-button')).toBeDisabled();
-      await retryPage.getByRole('button', { name: 'Retry link' }).click();
+      await retryPage.getByRole('button', { name: 'Retry direct' }).click();
       for (const page of [ownerPage, phonePage]) {
         await expect(page.getByTestId('companion-link-state')).toHaveText('Live');
       }

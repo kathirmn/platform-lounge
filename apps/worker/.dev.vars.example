@@ -1,11 +1,33 @@
-# Phase 1 local Worker environment variables example.
+# Local Worker environment variables example.
 # Copy to `.dev.vars` (gitignored) only if local overrides are needed.
-#
-# Phase 1 uses Cloudflare Durable Objects (SQLite-backed WebSocket Hibernation)
-# and requires NO external API keys or secrets.
 # Do NOT commit real secrets, tokens, or credentials to this repository.
-#
-# Future phases (Phase 5+):
-# - TURN provider credentials will be stored exclusively in Cloudflare Worker
-#   secrets (`wrangler secret put <NAME>`), never in frontend bundles or git.
 ENVIRONMENT=local-dev
+
+# --- Phase 5C-5D: TURN relay fallback ---------------------------------------
+# With none of these set, relays are off and every link stays direct + STUN only.
+#
+# Deployed Worker: set the two CF_* values as secrets
+#   npx wrangler secret put CF_TURN_TOKEN_ID  --config apps/worker/wrangler.jsonc
+#   npx wrangler secret put CF_TURN_API_TOKEN --config apps/worker/wrangler.jsonc
+# and the TURN_* values as plain variables in the Cloudflare dashboard. `keep_vars` in
+# wrangler.jsonc stops deploys from resetting them.
+
+# Cloudflare Realtime TURN key ID, and that key's own secret (not an account API token).
+CF_TURN_TOKEN_ID=
+CF_TURN_API_TOKEN=
+
+# Global off switch. Relays are issued only when this is exactly "true".
+TURN_ENABLED=false
+
+# enforced         (default) deny every grant unless a usage reading under 2 minutes old exists.
+#                  No usage feed is connected yet, so this mode currently denies all grants.
+# pilot-grant-cap  small controlled pilots only: no live usage reading is required. The grant
+#                  ceiling, rate limits and off switch still apply, but this is NOT a spend cap.
+TURN_METER_MODE=enforced
+
+# Credentials per calendar month (UTC), counting renewals. Malformed values mean 0.
+TURN_MAX_GRANTS_PER_PERIOD=100
+
+# Automated tests only. "mock" returns unusable loopback credentials. Never set when deployed.
+# TURN_PROVIDER_MODE=mock
+# TURN_MOCK_TTL_SECONDS=20

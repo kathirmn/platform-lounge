@@ -83,7 +83,20 @@ export interface ClientCompanionRevokeMessage {
   readonly pairGen: number;
 }
 
+export type TurnFallbackReason = 'ice_failed' | 'direct_timeout' | 'relay_renewal';
+
+/** Asks for relay credentials for ONE failing pair. Never sent on join or pairing. */
+export interface ClientTurnFallbackRequestMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'turn-fallback-request';
+  readonly roomCode: string;
+  readonly targetPeerId: string;
+  readonly reason: TurnFallbackReason;
+  readonly requestId: string;
+}
+
 export type ClientSignalingMessage =
+  | ClientTurnFallbackRequestMessage
   | ClientAuthMessage
   | ClientOfferMessage
   | ClientAnswerMessage
@@ -199,7 +212,49 @@ export interface ServerErrorMessage {
   readonly message: string;
 }
 
+export interface TurnIceServer {
+  readonly urls: readonly string[];
+  readonly username: string;
+  readonly credential: string;
+}
+
+export interface ServerTurnCredentialsMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'turn-credentials';
+  readonly roomCode: string;
+  readonly pairKey: string;
+  readonly targetPeerId: string;
+  readonly iceServers: readonly TurnIceServer[];
+  readonly ttlSeconds: number;
+  readonly expiresAt: number;
+  readonly isRenewal: boolean;
+}
+
+export type TurnDeniedCode =
+  | 'unauthorized'
+  | 'room_not_auto'
+  | 'turn_disabled'
+  | 'turn_unavailable'
+  | 'budget_exhausted'
+  | 'budget_restricted'
+  | 'meter_unavailable'
+  | 'rate_limited'
+  | 'renewal_not_eligible'
+  | 'duplicate_request'
+  | 'provider_error';
+
+export interface ServerTurnDeniedMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'turn-denied';
+  readonly roomCode: string;
+  readonly targetPeerId: string;
+  readonly code: TurnDeniedCode;
+  readonly message: string;
+}
+
 export type ServerSignalingMessage =
+  | ServerTurnCredentialsMessage
+  | ServerTurnDeniedMessage
   | ServerAuthenticatedMessage
   | ServerPresenceMessage
   | ServerOfferMessage
@@ -246,6 +301,8 @@ export type ClientMessageParseResult =
   | { readonly ok: false; readonly code: SignalingErrorCode; readonly message: string };
 
 const PEER_ID_PATTERN = /^[A-Za-z0-9_-]{6,64}$/;
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const TURN_REASONS = new Set<unknown>(['ice_failed', 'direct_timeout', 'relay_renewal']);
 const TICKET_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 
 const FORBIDDEN_TYPES = new Set([
@@ -271,6 +328,7 @@ const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> 
   'wake-probe': new Set(['v', 'type', 'roomCode']),
   'companion-ready': new Set(['v', 'type', 'roomCode', 'pairGen']),
   'companion-revoke': new Set(['v', 'type', 'roomCode', 'pairGen']),
+  'turn-fallback-request': new Set(['v', 'type', 'roomCode', 'targetPeerId', 'reason', 'requestId']),
 };
 
 const ALLOWED_ICE_KEYS = new Set([
@@ -388,7 +446,8 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
     parsed.type !== 'leave' &&
     parsed.type !== 'wake-probe' &&
     parsed.type !== 'companion-ready' &&
-    parsed.type !== 'companion-revoke'
+    parsed.type !== 'companion-revoke' &&
+    parsed.type !== 'turn-fallback-request'
   ) {
     return {
       ok: false,
@@ -485,6 +544,32 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
           type: parsed.type,
           roomCode,
           pairGen: parsed.pairGen,
+        },
+      };
+    }
+
+    case 'turn-fallback-request': {
+      if (
+        !isValidPeerId(parsed.targetPeerId) ||
+        !TURN_REASONS.has(parsed.reason) ||
+        typeof parsed.requestId !== 'string' ||
+        !REQUEST_ID_PATTERN.test(parsed.requestId)
+      ) {
+        return {
+          ok: false,
+          code: 'invalid_field',
+          message: 'Invalid relay fallback request.',
+        };
+      }
+      return {
+        ok: true,
+        message: {
+          v: PROTOCOL_VERSION,
+          type: 'turn-fallback-request',
+          roomCode,
+          targetPeerId: parsed.targetPeerId,
+          reason: parsed.reason as TurnFallbackReason,
+          requestId: parsed.requestId,
         },
       };
     }
@@ -637,6 +722,8 @@ export function parseServerSignalingMessage(raw: string): ServerSignalingMessage
     case 'wake-ack':
     case 'companion-paired':
     case 'companion-revoked':
+    case 'turn-credentials':
+    case 'turn-denied':
     case 'error':
       return parsed as unknown as ServerSignalingMessage;
     default:

@@ -23,6 +23,7 @@ import {
   allLocal,
   DeliveryLedger,
   studentNeighbors,
+  type RelayNotice,
   type Route,
   StudyPeerConnection,
   type PeerConnectionState,
@@ -150,6 +151,7 @@ export function useStudyRoomRtc({
   const [channelOpenByPeer, setChannelOpenByPeer] = useState<Record<string, boolean>>({});
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [routes, setRoutes] = useState<Record<string, Route>>({});
+  const [relayNotices, setRelayNotices] = useState<Record<string, RelayNotice | null>>({});
   const [votes, setVotes] = useState<Record<string, number>>({});
   const ledger = useRef(new DeliveryLedger());
   const earlyAnswers = useRef(new Map<string, BlindAnswerMessage>());
@@ -623,6 +625,12 @@ export function useStudyRoomRtc({
           onSample: ({ route }) => {
             setRoutes((prev) => prev[remotePeerId] === route ? prev : { ...prev, [remotePeerId]: route });
           },
+          onTurnRequest: (to, reason) => {
+            clientRef.current?.sendTurnRequest(to, reason);
+          },
+          onRelayNotice: (peerId, notice) => {
+            setRelayNotices((prev) => ({ ...prev, [peerId]: notice }));
+          },
           onSignalOffer: (to, sdp) => {
             clientRef.current?.sendOffer(to, sdp);
           },
@@ -702,6 +710,7 @@ export function useStudyRoomRtc({
       setChannelOpenByPeer({});
       setRemoteStreams({});
       setRoutes({});
+      setRelayNotices({});
       ledger.current = new DeliveryLedger();
       earlyAnswers.current.clear();
       setOutboundTransfers([]);
@@ -731,6 +740,11 @@ export function useStudyRoomRtc({
         pc.close();
         connectionsRef.current.delete(peerId);
         setRoutes((prev) => {
+          const next = { ...prev };
+          delete next[peerId];
+          return next;
+        });
+        setRelayNotices((prev) => {
           const next = { ...prev };
           delete next[peerId];
           return next;
@@ -789,6 +803,23 @@ export function useStudyRoomRtc({
     },
     [ensurePeerConnection]
   );
+
+  // Relay answers name one peer. Every other connection stays exactly as it is.
+  const handleTurnMessage = useCallback(
+    (msg: Extract<ServerSignalingMessage, { type: 'turn-credentials' | 'turn-denied' }>) => {
+      const pc = connectionsRef.current.get(msg.targetPeerId);
+      if (msg.type === 'turn-credentials') {
+        pc?.applyTurnCredentials(msg);
+      } else {
+        pc?.denyTurn(msg.message);
+      }
+    },
+    []
+  );
+
+  const retryDirect = useCallback((peerId: string) => {
+    connectionsRef.current.get(peerId)?.retryDirect();
+  }, []);
 
   /**
    * Explicitly requests microphone ONLY on user click, preferring mono Opus 24–40 kbps
@@ -1437,6 +1468,9 @@ export function useStudyRoomRtc({
     hasOpenDataChannel,
     remoteStreams,
     routes,
+    relayNotices,
+    handleTurnMessage,
+    retryDirect,
     roomLocal,
     outboundTransfers,
     receivedPages,

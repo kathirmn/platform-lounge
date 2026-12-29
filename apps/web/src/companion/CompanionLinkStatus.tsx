@@ -1,8 +1,16 @@
-import type { CompanionDiagnostics, PeerConnectionState } from '@platform-lounge/rtc';
+import type {
+  CompanionDiagnostics,
+  PeerConnectionState,
+  RelayNotice,
+  Route,
+} from '@platform-lounge/rtc';
+import { RelayDisclosure } from '../room/RelayStatus';
 
 interface LinkProps {
   state: PeerConnectionState;
   diagnostics: CompanionDiagnostics | null;
+  route: Route;
+  relayNotice: RelayNotice | null;
   retry: () => void;
 }
 
@@ -20,20 +28,34 @@ export function CompanionLinkBadge({ state }: Pick<LinkProps, 'state'>) {
   );
 }
 
-export function CompanionLinkDetails({ state, diagnostics, retry }: LinkProps) {
+export function CompanionLinkDetails({ state, diagnostics, route, relayNotice, retry }: LinkProps) {
+  const down = state === 'failed' || state === 'disconnected';
+  const relayed = state === 'connected' && route === 'relayed';
+  const denied = relayNotice?.phase === 'denied' ? relayNotice : null;
   return (
     <>
-      {(state === 'failed' || state === 'disconnected') && (
+      {relayed && <RelayDisclosure />}
+      {relayNotice && !denied && (
+        <p role="status" data-testid="relay-progress">
+          {relayNotice.phase === 'requesting'
+            ? 'No direct route yet. Asking for a relay…'
+            : 'Connecting through a relay…'}
+        </p>
+      )}
+      {(down || denied) && (
         <div className="feedback feedback-error" role="alert">
+          {denied && <p data-testid="relay-denied">{denied.message}</p>}
           <p>
-            Your network may be blocking the direct link, especially over 5G and Wi-Fi.
-            Connect both devices to the same Wi-Fi and tap Retry link.
-            TURN fallback is planned for Phase 5.
+            {state === 'connected'
+              ? 'This link may drop when its relay expires.'
+              : 'Your network may be blocking the direct link, especially over 5G and Wi-Fi. Connect both devices to the same Wi-Fi and tap Retry direct.'}
           </p>
-          <button type="button" className="btn btn-secondary" onClick={retry}>
-            Retry link
-          </button>
         </div>
+      )}
+      {(down || denied || relayed) && (
+        <button type="button" className="btn btn-secondary" onClick={retry}>
+          Retry direct
+        </button>
       )}
       {diagnostics && (
         <p className="muted-text" data-testid="companion-diagnostics">

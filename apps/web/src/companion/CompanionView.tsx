@@ -20,7 +20,7 @@ import {
 } from '@platform-lounge/protocol';
 import { CompanionLinkBadge, CompanionLinkDetails } from './CompanionLinkStatus';
 import { RouteBadge } from '../room/RouteBadge';
-import { previewConstraints, type Route, CompanionPeerConnection, type CompanionDiagnostics, type PeerConnectionState } from '@platform-lounge/rtc';
+import { previewConstraints, type Route, CompanionPeerConnection, type CompanionDiagnostics, type PeerConnectionState, type RelayNotice } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { StudyCanvas } from '../canvas/StudyCanvas';
 import {
@@ -48,6 +48,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [redeemed, setRedeemed] = useState<CompanionRedeemResponse | null>(null);
   const [route, setRoute] = useState<Route>('unverified');
+  const [relayNotice, setRelayNotice] = useState<RelayNotice | null>(null);
   const [diagnostics, setDiagnostics] = useState<CompanionDiagnostics | null>(null);
   const [rtcState, setRtcState] = useState<PeerConnectionState>('idle');
   const [paused, setPaused] = useState(false);
@@ -310,6 +311,8 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               onSignalOffer: (to, sdp) => client.sendOffer(to, sdp),
               onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
               onSignalIce: (to, candidate) => client.sendIce(to, candidate),
+              onTurnRequest: (to, reason) => client.sendTurnRequest(to, reason),
+              onRelayNotice: setRelayNotice,
               onStateChange: setRtcState,
               onDiagnostics: setDiagnostics,
               onSample: (sample) => setRoute(sample.route),
@@ -457,6 +460,14 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
             void pcRef.current.handleRemoteOffer(signalMsg.sdp);
           } else if (signalMsg.type === 'ice') {
             void pcRef.current.handleRemoteIce(signalMsg.candidate);
+          }
+        },
+        onTurn: (turnMsg) => {
+          if (turnMsg.targetPeerId !== redeemed.ownerPeerId) return;
+          if (turnMsg.type === 'turn-credentials') {
+            pcRef.current?.applyTurnCredentials(turnMsg);
+          } else {
+            pcRef.current?.denyTurn(turnMsg.message);
           }
         },
         onCompanionRevoked: () => {
@@ -739,7 +750,10 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       <CompanionLinkDetails
         state={rtcState}
         diagnostics={diagnostics}
+        route={route}
+        relayNotice={relayNotice}
         retry={() => {
+          pcRef.current?.retryDirect();
           if (!redeemed || !clientRef.current?.sendCompanionReady(redeemed.pairGen)) {
             setErrorMessage('Signaling closed. Unpair and scan a fresh QR code.');
           }

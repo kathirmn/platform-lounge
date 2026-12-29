@@ -20,6 +20,12 @@ export {
   type CompanionPeerConnectionOptions,
 } from './companionConnection.js';
 
+export {
+  DIRECT_GRACE_MS,
+  RENEW_AT_TTL_FRACTION,
+  type RelayCredentials,
+  type RelayNotice,
+} from './turnRecovery.js';
 export { studentNeighbors, DeliveryLedger } from './mesh/index.js';
 export { allLocal, classifyRoute, type Route } from './routeClassifier.js';
 export { previewConstraints, type LinkSample } from './lanTurbo.js';

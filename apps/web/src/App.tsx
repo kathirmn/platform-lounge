@@ -18,6 +18,7 @@ import {
   type ActiveCompanionHandle,
 } from './room/OwnerCompanionPanel';
 import type { PrivateDraftInput } from './room/PrivateDraftReview';
+import { RelayStatus } from './room/RelayStatus';
 import { RouteBadge } from './room/RouteBadge';
 import { RoomMediaPanel } from './room/RoomMediaPanel';
 import { useStudyRoomRtc } from './room/useStudyRoomRtc';
@@ -155,6 +156,8 @@ export function App({ userAgentOverride }: AppProps) {
     clientRef,
   });
 
+  const { handleTurnMessage } = rtc;
+
   useEffect(() => {
     incomingSignalRef.current = rtc.handleIncomingSignal;
   }, [rtc.handleIncomingSignal]);
@@ -273,7 +276,7 @@ export function App({ userAgentOverride }: AppProps) {
           },
           onCompanionPaired: (info) => {
             if (companionPeerIdRef.current === info.companionPeerId && companionPcRef.current) {
-              void companionPcRef.current.startOffer(true);
+              companionPcRef.current.retryDirect();
               return;
             }
             closeCompanionLink();
@@ -282,6 +285,12 @@ export function App({ userAgentOverride }: AppProps) {
               side: 'owner',
               remotePeerId: info.companionPeerId,
               callbacks: {
+                onTurnRequest: (to, reason) => client.sendTurnRequest(to, reason),
+                onRelayNotice: (relayNotice) => {
+                  setActiveCompanion((prev) =>
+                    prev?.pairGen === info.pairGen ? { ...prev, relayNotice } : prev
+                  );
+                },
                 onSignalOffer: (to, sdp) => client.sendOffer(to, sdp),
                 onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
                 onSignalIce: (to, candidate) => client.sendIce(to, candidate),
@@ -328,7 +337,8 @@ export function App({ userAgentOverride }: AppProps) {
               rtcState: cpc.getState(),
               diagnostics: cpc.getDiagnostics(),
               route: 'unverified',
-              retry: () => void cpc.startOffer(true),
+              relayNotice: null,
+              retry: () => cpc.retryDirect(),
               remoteStream: null,
               controlChannel: cpc.getControlChannel(),
               transferChannel: cpc.getTransferChannel(),
@@ -349,6 +359,15 @@ export function App({ userAgentOverride }: AppProps) {
             }
             incomingSignalRef.current?.(signalMsg);
           },
+          onTurn: (turnMsg) => {
+            if (turnMsg.targetPeerId !== companionPeerIdRef.current) {
+              handleTurnMessage(turnMsg);
+            } else if (turnMsg.type === 'turn-credentials') {
+              companionPcRef.current?.applyTurnCredentials(turnMsg);
+            } else {
+              companionPcRef.current?.denyTurn(turnMsg.message);
+            }
+          },
           onError: (_code, message) => {
             setSignalingError(message);
           },
@@ -358,7 +377,7 @@ export function App({ userAgentOverride }: AppProps) {
       clientRef.current = client;
       client.connect(params.wsTicket);
     },
-    [closeCompanionLink]
+    [closeCompanionLink, handleTurnMessage]
   );
 
   const handleRevokeCompanion = useCallback(
@@ -491,7 +510,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 5A–5B Group delivery &amp; LAN Turbo</span>
+          <span className="phase-pill">Phase 5C–5D Relay fallback</span>
         </div>
       </header>
 
@@ -666,7 +685,12 @@ export function App({ userAgentOverride }: AppProps) {
                           {rtc.peerStates[peer.peerId] ?? 'connecting'}
                           <RouteBadge route={rtc.peerStates[peer.peerId] === 'connected'
                             ? rtc.routes[peer.peerId] : undefined} />
-                          {rtc.peerStates[peer.peerId] === 'failed' && 'Ask this friend to rejoin.'}
+                          <RelayStatus
+                            state={rtc.peerStates[peer.peerId] ?? 'connecting'}
+                            route={rtc.routes[peer.peerId]}
+                            notice={rtc.relayNotices[peer.peerId] ?? null}
+                            onRetryDirect={() => rtc.retryDirect(peer.peerId)}
+                          />
                         </span>
                       )}
                     </span>

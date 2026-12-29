@@ -1,7 +1,8 @@
 import { monitorLink } from './monitor.js';
 import type { LinkSample } from './lanTurbo.js';
 import { INK_CHANNEL_LABEL, POINTER_CHANNEL_LABEL } from '@platform-lounge/ink';
-import type { IceCandidatePayload } from '@platform-lounge/protocol';
+import type { IceCandidatePayload, TurnFallbackReason } from '@platform-lounge/protocol';
+import { TurnRecovery, type RelayCredentials, type RelayNotice } from './turnRecovery.js';
 
 export const DEFAULT_STUN_SERVERS: readonly RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
@@ -87,6 +88,8 @@ export async function configureAudioSenderParameters(sender: RTCRtpSender): Prom
 
 export interface StudyPeerConnectionCallbacks {
   onSample?(sample: LinkSample): void;
+  onTurnRequest?(remotePeerId: string, reason: TurnFallbackReason): void;
+  onRelayNotice?(remotePeerId: string, notice: RelayNotice | null): void;
   onSignalOffer(remotePeerId: string, sdp: string): void;
   onSignalAnswer(remotePeerId: string, sdp: string): void;
   onSignalIce(remotePeerId: string, candidate: IceCandidatePayload): void;
@@ -104,6 +107,7 @@ export interface StudyPeerConnectionOptions {
   readonly callbacks: StudyPeerConnectionCallbacks;
   readonly peerConnectionFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   readonly initialMuted?: boolean;
+  readonly directGraceMs?: number;
 }
 
 /**
@@ -135,6 +139,7 @@ export class StudyPeerConnection {
   private ignoreOffer = false;
   private isSettingRemoteAnswerPending = false;
   private stopMonitor?: () => void;
+  private readonly recovery: TurnRecovery;
   private closed = false;
 
   constructor(options: StudyPeerConnectionOptions) {
@@ -144,8 +149,9 @@ export class StudyPeerConnection {
     this.callbacks = options.callbacks;
     this.muted = options.initialMuted ?? true;
 
+    const directServers = options.iceServers ?? DEFAULT_STUN_SERVERS;
     const config: RTCConfiguration = {
-      iceServers: [...(options.iceServers ?? DEFAULT_STUN_SERVERS)],
+      iceServers: [...directServers],
       // Keep candidate pooling off: Chromium can trickle pooled candidates under a stale
       // ICE ufrag, which leaves one side of the link stuck in "checking".
     };
@@ -160,8 +166,25 @@ export class StudyPeerConnection {
       this.audioSender = transceiver.sender;
     }
 
+    this.recovery = new TurnRecovery({
+      pc: this.pc,
+      directServers,
+      directGraceMs: options.directGraceMs,
+      request: (reason) => this.callbacks.onTurnRequest?.(this.remotePeerId, reason),
+      restart: () => {
+        // Only the designated offerer restarts. The other end re-gathers when it answers.
+        if (!this.isPolite) this.restartWithOffer();
+      },
+      onNotice: (notice) => this.callbacks.onRelayNotice?.(this.remotePeerId, notice),
+    });
+
     this.bindPeerEvents();
-    if (options.callbacks.onSample) this.stopMonitor = monitorLink(this.pc, options.callbacks.onSample);
+    if (options.callbacks.onSample) {
+      this.stopMonitor = monitorLink(this.pc, (sample) => {
+        this.recovery.setRelayed(sample.route === 'relayed');
+        options.callbacks.onSample?.(sample);
+      });
+    }
 
     // Impolite peer deterministically creates the page transfer, durable ink, and ephemeral pointer channels.
     if (this.role === 'impolite') {
@@ -266,6 +289,29 @@ export class StudyPeerConnection {
     }
   }
 
+  private restartWithOffer(): void {
+    if (this.closed) return;
+    this.pc.restartIce?.();
+    void this.makeAndSendOffer(true);
+  }
+
+  /** Relay credentials for this link only. Mute state and open channels are untouched. */
+  public applyTurnCredentials(credentials: RelayCredentials): void {
+    this.recovery.applyCredentials(credentials);
+  }
+
+  public denyTurn(message: string): void {
+    this.recovery.deny(message);
+  }
+
+  /** User asked to look for a direct route again. Either end may offer (perfect negotiation). */
+  public retryDirect(): void {
+    if (this.closed) return;
+    this.recovery.resetToDirect();
+    this.setState('reconnecting');
+    if (!this.isPolite || this.pc.remoteDescription) this.restartWithOffer();
+  }
+
   public async handleRemoteOffer(sdp: string): Promise<void> {
     if (this.closed) {
       return;
@@ -307,6 +353,7 @@ export class StudyPeerConnection {
       if (this.pc.localDescription?.sdp) {
         this.callbacks.onSignalAnswer(this.remotePeerId, this.pc.localDescription.sdp);
       }
+      this.checkRetainedConnection();
     } catch {
       this.setState('failed');
     }
@@ -323,6 +370,7 @@ export class StudyPeerConnection {
     try {
       await this.pc.setRemoteDescription({ type: 'answer', sdp });
       await this.flushPendingIce();
+      this.checkRetainedConnection();
     } finally {
       this.isSettingRemoteAnswerPending = false;
     }
@@ -355,6 +403,7 @@ export class StudyPeerConnection {
       return;
     }
     this.closed = true;
+    this.recovery.close();
     this.stopMonitor?.();
     for (const ch of [this.dataChannel, this.inkChannel, this.pointerChannel]) {
       try {
@@ -478,6 +527,11 @@ export class StudyPeerConnection {
     }
   }
 
+  // An ICE restart can keep a working transport without firing another state event.
+  private checkRetainedConnection(): void {
+    if (this.pc.connectionState === 'connected') this.syncConnectionState();
+  }
+
   private syncConnectionState(): void {
     if (this.closed) {
       return;
@@ -514,5 +568,8 @@ export class StudyPeerConnection {
     }
     this.state = next;
     this.callbacks.onStateChange(this.remotePeerId, next);
+    if (next === 'connected') this.recovery.connected();
+    else if (next === 'failed') this.recovery.failed();
+    else this.recovery.interrupted();
   }
 }

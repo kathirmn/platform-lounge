@@ -21,7 +21,7 @@ import {
 } from '@platform-lounge/protocol';
 import { CompanionLinkBadge, CompanionLinkDetails } from '../companion/CompanionLinkStatus';
 import { RouteBadge } from './RouteBadge';
-import type { Route, CompanionDiagnostics, PeerConnectionState } from '@platform-lounge/rtc';
+import type { Route, CompanionDiagnostics, RelayNotice, PeerConnectionState } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { copyTextWithFallback } from '../lib/clipboard';
 import { ApiError, requestCompanionPair } from '../signaling/client';
@@ -32,6 +32,7 @@ export interface ActiveCompanionHandle {
   readonly companionPeerId: string;
   readonly pairGen: number;
   readonly route: Route;
+  readonly relayNotice: RelayNotice | null;
   readonly diagnostics: CompanionDiagnostics;
   readonly retry: () => void;
   readonly rtcState: PeerConnectionState;
@@ -488,6 +489,8 @@ export function OwnerCompanionPanel({
           <CompanionLinkDetails
             state={activeCompanion.rtcState}
             diagnostics={activeCompanion.diagnostics}
+            route={activeCompanion.route}
+            relayNotice={activeCompanion.relayNotice}
             retry={activeCompanion.retry}
           />
           <div className="private-banner" data-testid="private-preview-badge">
