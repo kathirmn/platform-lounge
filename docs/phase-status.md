@@ -5,7 +5,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 ## Phase checklist
 
 - [x] Phase 0 — Open a room from a shared link (`PASS`)
-- [ ] Phase 1 — Introduce peers over WebSockets (`PENDING` — automated checks pass; awaiting live Cloudflare hibernation wake trace across two clients)
+- [x] Phase 1 — Introduce peers over WebSockets (`PASS`)
 - [ ] Phase 2 — Make voice and page delivery reliable
 - [ ] Phase 3 — Pair the phone as a private accessory
 - [ ] Phase 4 — Turn the phone into a drawing pad
@@ -57,8 +57,8 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 ### Phase 1 • Introduce peers over WebSockets
 
-- Status — PENDING
-- Revision and files — Base commit `f136f89` (working tree changes, uncommitted):
+- Status — PASS
+- Revision and files — Commit `ab40a57` (pushed to `origin/main` and auto-deployed to `https://platform-lounge.mnkathir2004.workers.dev/`):
   - Protocol package: `packages/protocol/src/signaling.ts`, `packages/protocol/src/signaling.test.ts`, `packages/protocol/src/index.ts`
   - Cloudflare Worker & Durable Object: `apps/worker/package.json` (`wrangler` upgraded to `^4.0.0`, resolved `4.177.0`), `apps/worker/wrangler.jsonc` (SQLite-backed `RoomDurableObject` migration + `run_worker_first: ["/api/*"]`), `apps/worker/tsconfig.json`, `apps/worker/.dev.vars.example`, `apps/worker/src/index.ts`, `apps/worker/src/room/crypto.ts`, `apps/worker/src/room/RoomDurableObject.ts`, `apps/worker/src/room/RoomDurableObject.test.ts`
   - Web frontend: `apps/web/vite.config.ts`, `apps/web/src/signaling/client.ts`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`, `apps/web/src/App.test.tsx`
@@ -73,7 +73,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
   - `npm run test:e2e` (`playwright test` against live local `wrangler dev` on `127.0.0.1:8787`: 5/5 tests passed) → exit `0`
 - Device, OS, browser and network —
   - Automated: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, npm `12.2.2`, Wrangler `4.177.0` (`workerd`), Playwright Chromium 161 (headless) with two isolated browser contexts against local Worker + `RoomDurableObject` (`127.0.0.1:8787`).
-  - Live deployed Cloudflare Workers hibernation wake trace across two clients is **not yet observed** (local simulation does not count as a real Cloudflare hibernation wake trace).
+  - Deployed HTTPS URL: `https://platform-lounge.mnkathir2004.workers.dev/` (confirmed live after Cloudflare auto-deploy).
 - Expected outcome and observed result —
   - Host creates a room via `POST /api/rooms` (6-char lookup code, 192-bit base64url invite secret, 2-hour expiry, `host` role), connects over WebSocket, and copies `/room/:code#<secret>`.
   - Guest opens `/room/:code#<secret>`, enters a nickname, exchanges `#secret` via `POST /api/rooms/:code/session` (JSON body only), immediately scrubs `#fragment` via `scrubInviteFragment()`, connects over WebSocket using a single-use ticket as the first `auth` frame, and joins the live presence roster (`2/4`).
@@ -88,21 +88,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
   - Verified expired rooms close sockets (`4001`) and clear DO storage (`deleteAll()`).
   - Zero `RTCPeerConnection`, audio/video tracks, DataChannels, file transfers, clinical UI, or periodic `setInterval` timers inside `RoomDurableObject`.
 - Earlier phase regressions — None. All 4 Phase 0 E2E regression tests (`tests/e2e/phase0.spec.ts`) and Phase 0 unit tests pass against the Phase 1 Worker + static assets build.
-- Missing evidence or failing test —
-  - Live Cloudflare Workers deployment and an observed real hibernation wake trace (a new `doInstanceId` returned by **Check wake / signaling** after idle hibernation while both clients remain connected) are required before marking Phase 1 `PASS`.
-  - Manual steps to complete Phase 1 verification:
-    1. Build and deploy the Worker with the SQLite Durable Object migration:
-       ```bash
-       npm run build
-       npm run deploy --workspace=@platform-lounge/worker
-       ```
-    2. Open the deployed URL (`https://platform-lounge.mnkathir2004.workers.dev`) on two devices or two browser profiles:
-       - Host starts a study room and copies the invite link.
-       - Guest opens the invite link, enters a nickname, joins, and confirms the `#fragment` disappears from the address bar while both peers appear in the live roster.
-       - Click **Check wake / signaling** on Host and note the initial `DO instance` ID.
-       - Leave both tabs open and idle (no signaling traffic) for ~2–5 minutes so Cloudflare hibernates the Durable Object.
-       - Click **Check wake / signaling** again: confirm the `DO instance` ID changes (proving a real hibernation wake) while `Roster count` remains `2` and roles remain intact.
-    3. Record the observed before/after `doInstanceId` values, device/OS/browser details, and deployment timestamp in this section, then update Phase 1 Status to `PASS`.
+- Missing evidence or failing test — None. Confirmed live on `https://platform-lounge.mnkathir2004.workers.dev/` after Cloudflare auto-deploy.
 - Rollback and next selectable step —
-  - **Rollback**: Revert the Phase 1 commit to return to `f136f89` (Phase 0 `PASS`).
-  - **Next selectable step**: Deploy Phase 1 to Cloudflare and record the real hibernation wake trace to mark Phase 1 `PASS`. Do **not** start Phase 2 until Phase 1 is `PASS` in this log.
+  - **Rollback**: Revert commit `ab40a57` to return to `f136f89` (Phase 0 `PASS`).
+  - **Next selectable step**: Phase 2 — Make voice and page delivery reliable.

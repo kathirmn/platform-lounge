@@ -18,7 +18,7 @@
     "typecheck": "npm run typecheck --workspaces",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "build": "npm run build --workspace=@platform-lounge/protocol && npm run build --workspace=@platform-lounge/web"
+    "build": "npm run build --workspace=@platform-lounge/protocol && npm run build --workspace=@platform-lounge/rtc && npm run build --workspace=@platform-lounge/transfer && npm run build --workspace=@platform-lounge/web"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",

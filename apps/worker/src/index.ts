@@ -1,4 +1,5 @@
 import { hasQuerySecret, isValidRoomCode } from '@platform-lounge/protocol';
+import { BUILD_ID, BUILD_PHASE } from './buildInfo.js';
 import { generateRoomCode } from './room/crypto.js';
 import { RoomDurableObject } from './room/RoomDurableObject.js';
 
@@ -13,8 +14,8 @@ const API_ROOM_SESSION_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/session$/;
 const API_ROOM_RECONNECT_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/reconnect$/;
 const API_ROOM_WS_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/ws$/;
 
-function apiError(code: string, status: number): Response {
-  return new Response(JSON.stringify({ error: code }), {
+function apiJson(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
@@ -23,6 +24,10 @@ function apiError(code: string, status: number): Response {
       'X-Content-Type-Options': 'nosniff',
     },
   });
+}
+
+function apiError(code: string, status: number): Response {
+  return apiJson({ error: code }, status);
 }
 
 function withPrivacyHeaders(response: Response): Response {
@@ -41,10 +46,10 @@ function withPrivacyHeaders(response: Response): Response {
 }
 
 /**
- * Phase 1 Cloudflare Worker entrypoint.
+ * Phase 2 Cloudflare Worker entrypoint.
  *
- * Routes `/api/rooms*` to per-room SQLite-backed Durable Objects for WebSocket
- * signaling, and serves built SPA static assets for all other routes.
+ * Routes `/api/health` and `/api/rooms*` to per-room SQLite-backed Durable Objects
+ * for WebSocket signaling, and serves built SPA static assets for all other routes.
  * Never logs invite secrets, tickets, or raw client IP addresses.
  */
 export default {
@@ -52,6 +57,14 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/api/health' && request.method === 'GET') {
+        return apiJson({
+          ok: true,
+          phase: BUILD_PHASE,
+          buildId: BUILD_ID,
+        });
+      }
+
       // Reject any attempt to pass invite secrets or tickets via URL query params.
       if (hasQuerySecret(url) || url.searchParams.has('ticket')) {
         return apiError('secret_in_query_forbidden', 400);

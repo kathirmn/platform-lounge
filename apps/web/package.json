@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@platform-lounge/protocol": "*",
+    "@platform-lounge/rtc": "*",
+    "@platform-lounge/transfer": "*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

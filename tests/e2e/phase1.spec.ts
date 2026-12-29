@@ -180,7 +180,9 @@ test.describe('Phase 1 live WebSocket signaling', () => {
             sdp: 'v=0\r\ns=phase1-synthetic-offer\r\n',
           })
         );
-        const receivedOffer = await sockB.nextMessage((m) => m.type === 'offer');
+        const receivedOffer = await sockB.nextMessage(
+          (m) => m.type === 'offer' && m.from === peerA.peerId
+        );
 
         // Answer B -> A
         sockB.ws.send(
@@ -192,7 +194,9 @@ test.describe('Phase 1 live WebSocket signaling', () => {
             sdp: 'v=0\r\ns=phase1-synthetic-answer\r\n',
           })
         );
-        const receivedAnswer = await sockA.nextMessage((m) => m.type === 'answer');
+        const receivedAnswer = await sockA.nextMessage(
+          (m) => m.type === 'answer' && m.from === peerB.peerId
+        );
 
         // ICE A -> B
         sockA.ws.send(
@@ -204,7 +208,9 @@ test.describe('Phase 1 live WebSocket signaling', () => {
             candidate: { candidate: 'candidate:1 1 UDP 123 192.0.2.1 5000 typ host', sdpMid: '0' },
           })
         );
-        const receivedIce = await sockB.nextMessage((m) => m.type === 'ice');
+        const receivedIce = await sockB.nextMessage(
+          (m) => m.type === 'ice' && m.from === peerA.peerId
+        );
 
         // Forbidden snapshot payload must be rejected without echoing canary
         const canary = 'PRIVATE_SNAPSHOT_CANARY_987654';

@@ -43,7 +43,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['packages/protocol/src/**/*.ts', 'tests/**/*.ts', '*.config.ts'],
+    files: ['packages/*/src/**/*.ts', 'tests/**/*.ts', '*.config.ts'],
     languageOptions: {
       ecmaVersion: 2022,
       globals: {

@@ -10,6 +10,8 @@ import {
 } from '@platform-lounge/protocol';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { detectInAppBrowser } from './lib/inAppBrowser';
+import { RoomMediaPanel } from './room/RoomMediaPanel';
+import { useStudyRoomRtc } from './room/useStudyRoomRtc';
 import {
   ApiError,
   SignalingClient,
@@ -121,6 +123,20 @@ export function App({ userAgentOverride }: AppProps) {
   const [signalingError, setSignalingError] = useState<string | null>(null);
 
   const clientRef = useRef<SignalingClient | null>(null);
+  const incomingSignalRef = useRef<
+    ((msg: Extract<import('@platform-lounge/protocol').ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>) => void) | null
+  >(null);
+
+  const rtc = useStudyRoomRtc({
+    activePeerId: activeSession?.peerId ?? null,
+    peers,
+    signalingConnectionState: connectionState,
+    clientRef,
+  });
+
+  useEffect(() => {
+    incomingSignalRef.current = rtc.handleIncomingSignal;
+  }, [rtc.handleIncomingSignal]);
 
   const syncLocation = useCallback(() => {
     setLocationState(getRouteLocation());
@@ -210,6 +226,9 @@ export function App({ userAgentOverride }: AppProps) {
               rosterCount: info.rosterCount,
               checkedAt: new Date().toLocaleTimeString(),
             });
+          },
+          onSignal: (signalMsg) => {
+            incomingSignalRef.current?.(signalMsg);
           },
           onError: (_code, message) => {
             setSignalingError(message);
@@ -348,7 +367,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 1 Signaling</span>
+          <span className="phase-pill">Phase 2 Voice &amp; Pages</span>
         </div>
       </header>
 
@@ -399,8 +418,8 @@ export function App({ userAgentOverride }: AppProps) {
 
             <p className="lead-text">
               Signed in as <strong>{activeSession.nickname}</strong> (
-              {activeSession.role === 'host' ? 'Host' : 'Participant'}). Camera and microphone stay
-              off — voice and page delivery arrive in Phase 2.
+              {activeSession.role === 'host' ? 'Host' : 'Participant'}). Camera is off and
+              microphone starts muted.
             </p>
 
             {activeSession.inviteUrl && (
@@ -431,6 +450,30 @@ export function App({ userAgentOverride }: AppProps) {
                 Chrome or Safari to copy invite links.
               </div>
             )}
+
+            <RoomMediaPanel
+              rtcState={rtc.overallRtcState}
+              isMuted={rtc.isMuted}
+              micGranted={rtc.micGranted}
+              micError={rtc.micError}
+              hasOpenDataChannel={rtc.hasOpenDataChannel}
+              remoteStreams={rtc.remoteStreams}
+              audioBlocked={rtc.audioBlocked}
+              onAudioBlocked={() => rtc.setAudioBlocked(true)}
+              onAudioAllowed={() => rtc.setAudioBlocked(false)}
+              onToggleMic={() => {
+                void rtc.toggleMic();
+              }}
+              outboundTransfers={rtc.outboundTransfers}
+              receivedPages={rtc.receivedPages}
+              transferError={rtc.transferError}
+              onSendPage={(bytes, mimeType, label) => {
+                void rtc.sendPage(bytes, mimeType, label);
+              }}
+              onRetryTransfer={(pageId, peerId) => {
+                void rtc.retryTransfer(pageId, peerId);
+              }}
+            />
 
             <section className="roster-box" aria-labelledby="roster-heading">
               <div className="roster-header">
@@ -529,8 +572,9 @@ export function App({ userAgentOverride }: AppProps) {
             </p>
 
             <div className="status-callout" role="status">
-              <strong>Phase 1 live signaling:</strong> Create a room and invite peers over
-              hibernating WebSockets. Voice and page sharing arrive in Phase 2.
+              <strong>Phase 2 direct voice &amp; page delivery:</strong> Create a room, invite a
+              study partner, talk over direct WebRTC audio, and share verified 16 KiB chunked pages
+              without server storage.
             </div>
 
             <div className="field-group">

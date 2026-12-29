@@ -4,6 +4,7 @@ import {
   ROOM_TTL_MS,
   TICKET_TTL_MS,
   isValidFragmentSecret,
+  isValidTicket,
   parseClientSignalingMessage,
   sanitizeNickname,
   type CreateRoomResponse,
@@ -47,6 +48,7 @@ interface SessionRecord {
   readonly nickname: string;
   readonly roomCode: string;
   readonly sessionId: string;
+  readonly sessionTokenHash: string;
   readonly createdAt: number;
   readonly expiresAt: number;
 }
@@ -303,6 +305,7 @@ export class RoomDurableObject {
       nickname: params.nickname,
       roomCode: params.roomCode,
       sessionId,
+      sessionTokenHash: sessionHash,
       createdAt: params.now,
       expiresAt: params.roomExpiresAt,
     };
@@ -455,13 +458,19 @@ export class RoomDurableObject {
       return jsonResponse({ error: 'invalid_json' }, 400);
     }
 
-    if (typeof body.sessionToken !== 'string' || body.sessionToken.length < 16) {
+    // Require the 192-bit cryptographic reconnect secret (never accept plain peerId/sessionId).
+    if (!isValidTicket(body.sessionToken) || body.sessionToken.length < 24) {
       return jsonResponse({ error: 'invalid_session' }, 403);
     }
 
     const sessionHash = await sha256Hex(body.sessionToken);
     const record = await this.ctx.storage.get<SessionRecord>(`${SESSION_PREFIX}${sessionHash}`);
-    if (!record || record.roomCode !== meta.roomCode || now >= record.expiresAt) {
+    if (
+      !record ||
+      !constantTimeEqual(sessionHash, record.sessionTokenHash) ||
+      record.roomCode !== meta.roomCode ||
+      now >= record.expiresAt
+    ) {
       return jsonResponse({ error: 'invalid_session' }, 403);
     }
 

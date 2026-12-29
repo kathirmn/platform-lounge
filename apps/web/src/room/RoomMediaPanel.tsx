@@ -1,0 +1,325 @@
+import { useEffect, useRef } from 'react';
+import type { PeerConnectionState } from '@platform-lounge/rtc';
+import { generateSyntheticTestPng } from './syntheticImage';
+import type { OutboundTransferView, ReceivedPageView } from './useStudyRoomRtc';
+
+interface RemoteAudioElementProps {
+  readonly peerId: string;
+  readonly stream: MediaStream;
+  readonly onAutoplayBlocked: () => void;
+  readonly onAutoplayAllowed: () => void;
+  readonly unlockNonce: number;
+}
+
+function RemoteAudioElement({
+  peerId,
+  stream,
+  onAutoplayBlocked,
+  onAutoplayAllowed,
+  unlockNonce,
+}: RemoteAudioElementProps) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) {
+      return;
+    }
+    el.srcObject = stream;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => onAutoplayAllowed())
+        .catch(() => onAutoplayBlocked());
+    }
+  }, [stream, unlockNonce, onAutoplayBlocked, onAutoplayAllowed]);
+
+  return (
+    <audio
+      ref={audioRef}
+      autoPlay
+      playsInline
+      data-testid={`remote-audio-${peerId}`}
+    />
+  );
+}
+
+interface RoomMediaPanelProps {
+  readonly rtcState: PeerConnectionState;
+  readonly isMuted: boolean;
+  readonly micGranted: boolean;
+  readonly micError: string | null;
+  readonly hasOpenDataChannel: boolean;
+  readonly remoteStreams: Record<string, MediaStream>;
+  readonly audioBlocked: boolean;
+  readonly onAudioBlocked: () => void;
+  readonly onAudioAllowed: () => void;
+  readonly onToggleMic: () => void;
+  readonly outboundTransfers: readonly OutboundTransferView[];
+  readonly receivedPages: readonly ReceivedPageView[];
+  readonly transferError: string | null;
+  readonly onSendPage: (bytes: Uint8Array, mimeType: string, label: string) => void;
+  readonly onRetryTransfer: (pageId: string, peerId: string) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+export function RoomMediaPanel({
+  rtcState,
+  isMuted,
+  micGranted,
+  micError,
+  hasOpenDataChannel,
+  remoteStreams,
+  audioBlocked,
+  onAudioBlocked,
+  onAudioAllowed,
+  onToggleMic,
+  outboundTransfers,
+  receivedPages,
+  transferError,
+  onSendPage,
+  onRetryTransfer,
+}: RoomMediaPanelProps) {
+  const unlockCounterRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const remoteEntries = Object.entries(remoteStreams);
+
+  const handleUnlockAudio = () => {
+    unlockCounterRef.current += 1;
+    const audios = document.querySelectorAll('audio');
+    audios.forEach((el) => {
+      void el.play().then(() => onAudioAllowed()).catch(() => onAudioBlocked());
+    });
+  };
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+    const buffer = await file.arrayBuffer();
+    onSendPage(new Uint8Array(buffer), file.type, file.name);
+    event.target.value = '';
+  };
+
+  const handleSendSynthetic = () => {
+    const synthetic = generateSyntheticTestPng();
+    onSendPage(synthetic.bytes, synthetic.mimeType, synthetic.label);
+  };
+
+  return (
+    <>
+      <section className="voice-panel" aria-labelledby="voice-heading" data-testid="voice-panel">
+        <div className="panel-header">
+          <h2 id="voice-heading" className="section-title">
+            Voice &amp; peer link
+          </h2>
+          <span
+            className={`badge ${
+              rtcState === 'connected'
+                ? 'badge-success'
+                : rtcState === 'failed'
+                  ? 'badge-warning'
+                  : 'badge-neutral'
+            }`}
+            data-testid="rtc-connection-state"
+          >
+            P2P: {rtcState}
+          </span>
+        </div>
+
+        <p className="panel-note">
+          Camera stays off and microphone starts muted. Audio is requested only when you click
+          Unmute (mono Opus 24–40 kbps).
+        </p>
+
+        <div className="action-row">
+          <button
+            type="button"
+            className={`btn ${isMuted ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={onToggleMic}
+            data-testid="mic-toggle-button"
+          >
+            {isMuted ? (micGranted ? 'Unmute mic' : 'Unmute / Enable mic') : 'Mute mic'}
+          </button>
+
+          <span
+            className={`badge ${isMuted ? 'badge-neutral' : 'badge-success'}`}
+            data-testid="mic-state-badge"
+          >
+            {isMuted ? 'Mic muted' : 'Mic live'}
+          </span>
+
+          {audioBlocked && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              onClick={handleUnlockAudio}
+              data-testid="unlock-audio-button"
+            >
+              Enable speaker audio
+            </button>
+          )}
+        </div>
+
+        {micError && (
+          <div className="feedback feedback-error" role="alert" data-testid="mic-permission-error">
+            {micError}
+          </div>
+        )}
+
+        <div className="remote-audio-status" data-testid="remote-audio-count">
+          Remote audio tracks: {remoteEntries.length}
+        </div>
+
+        {remoteEntries.map(([peerId, stream]) => (
+          <RemoteAudioElement
+            key={peerId}
+            peerId={peerId}
+            stream={stream}
+            onAutoplayBlocked={onAudioBlocked}
+            onAutoplayAllowed={onAudioAllowed}
+            unlockNonce={unlockCounterRef.current}
+          />
+        ))}
+      </section>
+
+      <section
+        className="transfer-panel"
+        aria-labelledby="transfer-heading"
+        data-testid="page-transfer-panel"
+      >
+        <div className="panel-header">
+          <h2 id="transfer-heading" className="section-title">
+            Page delivery (DataChannel)
+          </h2>
+          <span
+            className={`badge ${hasOpenDataChannel ? 'badge-success' : 'badge-neutral'}`}
+            data-testid="datachannel-state"
+          >
+            {hasOpenDataChannel ? 'Channel ready' : 'Waiting for peer'}
+          </span>
+        </div>
+
+        <p className="panel-note">
+          Pages transfer directly peer-to-peer in verified 16 KiB chunks (max 2 MiB) and never
+          cross the signaling server.
+        </p>
+
+        <div className="action-row">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="sr-only"
+            onChange={(e) => {
+              void handleFileChange(e);
+            }}
+            data-testid="page-file-input"
+          />
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={!hasOpenDataChannel}
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="pick-page-button"
+          >
+            Choose image
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!hasOpenDataChannel}
+            onClick={handleSendSynthetic}
+            data-testid="send-synthetic-page-button"
+          >
+            Send 1.5 MB synthetic test image
+          </button>
+        </div>
+
+        {transferError && (
+          <div className="feedback feedback-error" role="alert" data-testid="transfer-error">
+            {transferError}
+          </div>
+        )}
+
+        {outboundTransfers.length > 0 && (
+          <div className="transfer-list" data-testid="outbound-transfers">
+            <h3 className="sub-heading">Sent pages</h3>
+            {outboundTransfers.map((item) => (
+              <div key={item.pageId} className="transfer-row">
+                <div className="transfer-meta">
+                  <strong>{item.label}</strong>
+                  <span className="muted-text">{formatBytes(item.byteLength)}</span>
+                </div>
+                <div className="recipient-list">
+                  {Object.values(item.recipients).map((rec) => (
+                    <div key={rec.peerId} className="recipient-row">
+                      <span>{rec.nickname}</span>
+                      <span
+                        className={`badge ${
+                          rec.status === 'delivered'
+                            ? 'badge-success'
+                            : rec.status === 'failed'
+                              ? 'badge-warning'
+                              : 'badge-neutral'
+                        }`}
+                        data-testid="recipient-status"
+                      >
+                        {rec.status === 'delivered'
+                          ? 'Delivered'
+                          : rec.status === 'failed'
+                            ? `Failed${rec.reason ? ` (${rec.reason})` : ''}`
+                            : 'Sending…'}
+                      </span>
+                      {rec.status === 'failed' && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-compact"
+                          onClick={() => onRetryTransfer(item.pageId, rec.peerId)}
+                          data-testid="retry-transfer-button"
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {receivedPages.length > 0 && (
+          <div className="received-gallery" data-testid="received-pages">
+            <h3 className="sub-heading">Received pages ({receivedPages.length})</h3>
+            {receivedPages.map((page) => (
+              <figure
+                key={page.pageId}
+                className="received-card"
+                data-testid="received-page-card"
+              >
+                <img
+                  src={page.objectUrl}
+                  alt={`Shared study page from ${page.fromNickname}`}
+                  className="received-image"
+                />
+                <figcaption className="received-caption">
+                  From <strong>{page.fromNickname}</strong> · {formatBytes(page.byteLength)} ·{' '}
+                  {page.receivedAt}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}

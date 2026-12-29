@@ -309,6 +309,31 @@ describe('RoomDurableObject', () => {
       );
       const created = (await createRes.json()) as CreateRoomResponse;
 
+      // Security audit: plain peerId, short guesses, or forged tokens MUST be rejected with 403
+      const peerIdAttempt = await room.fetch(
+        new Request('https://room.internal/internal/reconnect', {
+          method: 'POST',
+          body: JSON.stringify({ sessionToken: created.peerId }),
+        })
+      );
+      expect(peerIdAttempt.status).toBe(403);
+
+      const missingTokenAttempt = await room.fetch(
+        new Request('https://room.internal/internal/reconnect', {
+          method: 'POST',
+          body: JSON.stringify({ peerId: created.peerId }),
+        })
+      );
+      expect(missingTokenAttempt.status).toBe(403);
+
+      const forgedTokenAttempt = await room.fetch(
+        new Request('https://room.internal/internal/reconnect', {
+          method: 'POST',
+          body: JSON.stringify({ sessionToken: 'forged_token_value_1234567890abcdef' }),
+        })
+      );
+      expect(forgedTokenAttempt.status).toBe(403);
+
       // Reconnect issues a new single-use ticket preserving peerId and host role
       const reconnectRes = await room.fetch(
         new Request('https://room.internal/internal/reconnect', {
