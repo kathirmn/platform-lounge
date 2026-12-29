@@ -8,7 +8,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [x] Phase 1 — Introduce peers over WebSockets (`PASS`)
 - [x] Phase 2 — Make voice and page delivery reliable (`PASS` — automated local & live deployed checks passed; physical two-machine acoustic check deferred to Phase 3 phone check after mobile permission handling fix)
 - [ ] Phase 3 — Pair the phone as a private accessory (`PENDING` — 3A–3D local & live deployed automated checks pass; awaiting single combined physical phone + laptop check)
-- [ ] Phase 4 — Turn the phone into a drawing pad
+- [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
 - [ ] Phase 5 — Connect four people and recover failures
 - [ ] Phase 6 — Scan a set of pages and pilot the app
 - [ ] Phase 7 — Expand only after repeat use
@@ -235,3 +235,49 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `bf5325a` to return cleanly to `8c1f6bc` (Phase 3A–3B).
   - **Next selectable step**: Complete the combined physical phone + laptop check above to mark Phase 3 `PASS`. Do **not** start Phase 4 until Phase 3 is `PASS` in this log.
+
+### Phase 4A–4B • Shared page ink & paired phone sketch pad
+
+- Status — PENDING (Automated local & live deployed 3-context browser verification: **PASS**; physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test: **PENDING**)
+- Revision and files — Commit `735e8c7` (pushed to `origin/main` and promoted to `https://platform-lounge.mnkathir2004.workers.dev/`, confirmed via `/api/health` returning `{"ok":true,"phase":"4A-4B","buildId":"phase4ab-20261229-01"}`):
+  - Normalized ink package: `packages/ink/package.json`, `packages/ink/tsconfig.json`, `packages/ink/src/coords.ts`, `packages/ink/src/protocol.ts`, `packages/ink/src/store.ts`, `packages/ink/src/index.ts`, `packages/ink/src/ink.test.ts`
+  - Protocol & camera mode safety: `packages/protocol/src/companion.ts`, `packages/protocol/src/index.ts`, `packages/camera/src/controller.ts`, `packages/camera/src/controller.test.ts`
+  - Dual-channel ink transport & companion video suspend: `packages/rtc/package.json`, `packages/rtc/src/peerConnection.ts`, `packages/rtc/src/peerConnection.test.ts`, `packages/rtc/src/companionConnection.ts`, `packages/rtc/src/companionConnection.test.ts`
+  - Worker health: `apps/worker/src/buildInfo.ts`
+  - Web shared canvas & Sketch Pad UI: `apps/web/package.json`, `apps/web/src/canvas/StudyCanvas.tsx`, `apps/web/src/room/useStudyRoomRtc.ts`, `apps/web/src/room/RoomMediaPanel.tsx`, `apps/web/src/room/OwnerCompanionPanel.tsx`, `apps/web/src/companion/CompanionView.tsx`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`
+  - Root workspace, E2E & docs: `package.json`, `package-lock.json`, `tests/e2e/phase4ab.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes —
+  - `npm install` → exit `0`
+  - `npm run build` (`protocol` + `ink` + `camera` + `rtc` + `transfer` + `web` production bundle) → exit `0`
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: 13 test files, 61/61 tests passed) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`) → exit `0`
+  - `npm run test:e2e` (local `wrangler dev`: 10/10 tests passed — Phase 0, Phase 1, Phase 2, Phase 3A–3B, Phase 3C–3D, Phase 4A–4B) → exit `0`
+  - `curl -fsS https://platform-lounge.mnkathir2004.workers.dev/api/health` → exit `0` (`{"ok":true,"phase":"4A-4B","buildId":"phase4ab-20261229-01"}`)
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase4ab.spec.ts` (live deployed Cloudflare Workers + DO + STUN: 1/1 passed in 5.2s) → exit `0`
+  - Live browser visual inspection (`browser` subagent on `https://platform-lounge.mnkathir2004.workers.dev/`, 1280×800 desktop + 390×844 mobile) → completed with 0 console errors, 0 startup permission prompts, inline `<svg>` QR code (`0` `<img>` elements), and 0 horizontal overflow on both desktop (`1280×800`) and mobile (`390×844`).
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (3 isolated browser contexts: Owner Laptop `1280×800`, Paired Phone `390×844` → rotated `844×390`, Classmate `1024×720`) against both local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/` + `stun:stun.cloudflare.com:3478`).
+  - Live visual inspection: host-verified `https://platform-lounge.mnkathir2004.workers.dev` at `1280×800` desktop and `390×844` mobile viewports (evidence screenshot: `browser_evidence/c1088b50452604af3e8c5a077056685f/final_step_10.png`).
+  - Physical phone touch/pinch-pan & rotation feel test: **not yet run** (synthetic PointerEvents in Chromium do not replace real multi-touch glass feel and physical device orientation transitions).
+- Expected outcome and observed result —
+  - **Coordinate math (`packages/ink`)**: exact `800×800` viewport / `1200×800` image fixture maps `(200, 400)` → `(0.25, 0.50)` → source pixels `(300, 400)`; letterbox margins return `null`; zoom/pan/rotation (`0°/90°/180°/270°`) round-trip accurately.
+  - **Live shared canvas (4A)**: approved pages default immediately into live shared ink over dual DataChannels (`study-ink` ordered/reliable for `page-active`, `stroke-commit`, `stroke-undo`; `study-pointer` `ordered: false, maxRetransmits: 0` for fading pointers). Classmate zoomed independently to `200%` while Owner stayed at `100%`; strokes drawn at the same target symbol aligned within `< 0.01` normalized delta across both screens.
+  - **Paired phone Sketch Pad (4B)**: clicking **Switch to Sketch Pad** forced phone torch OFF, disabled the local video track (`data-video-track-enabled="false"`), called `RTCRtpSender.replaceTrack(null)` to suspend video forwarding BEFORE rendering `StudyCanvas` with *"Sketch Pad — shared ink live with room (camera paused)"*, synced the approved page + existing strokes to the phone, handled 2-finger pinch-zoom without stray marks, relayed 1-finger phone strokes strictly under Owner's `peerId` (Classmate roster remained at 2 peers with zero second room identity), synced Undo across all 3 devices, and preserved alignment across portrait (`390×844`) ↔ landscape (`844×390`) rotation.
+  - **Revision reset**: sharing a new page incremented `pageRevision` (`1 → 2`) and cleanly cleared previous strokes while rejecting stale revision events.
+- Privacy and failure-path checks —
+  - Inspected all WebSocket signaling frames across Owner, Paired Phone, and Classmate in both local and live E2E runs: zero `stroke-commit`, `stroke-undo`, `pointer-move`, `companion-stroke`, or `page-active` messages ever crossed WebSocket signaling or `/api/*`.
+  - Unit tests verified `strokeId` deduplication, stale `pageRevision` / `roomEpoch` / `pairGen` rejection, `PhoneCameraController` forcing torch OFF + disabling track + rejecting shutter/torch while in Sketch Mode, and `CompanionPeerConnection.suspendVideoForwarding()` calling `replaceTrack(null)`.
+  - Zero Phase 4C+ features (no Blind Pin, no local PDF export, no 4-peer mesh, no LAN Turbo, no TURN credentials).
+- Earlier phase regressions — None. All Phase 0 (4/4), Phase 1 (1/1), Phase 2 (1/1), Phase 3A–3B (1/1), and Phase 3C–3D (2/2) Playwright E2E tests and all 61 Vitest unit tests pass.
+- Missing evidence or failing test —
+  - **Physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test to mark Phase 4A–4B `PASS`**:
+    1. Open `https://platform-lounge.mnkathir2004.workers.dev/` on your **laptop** (Chrome), start a room, and join with a second browser/device as Classmate; share a study page so the shared canvas opens on both.
+    2. Pair your **real phone** via QR code, then click **Switch to Sketch Pad** on the laptop.
+    3. Confirm the phone torch turns off (if on), the camera pauses, and the green *"Sketch Pad — shared ink live with room (camera paused)"* banner + approved page appear on the phone.
+    4. Use **1 finger** to circle a symbol on the phone (confirm it appears live on the laptop and classmate screens under your name), use **2 fingers** to pinch-zoom and pan without leaving stray marks, tap **Undo**, and rotate the phone between **portrait and landscape** to confirm strokes stay locked to the exact symbols.
+    5. Record the physical phone/browser details and result here to mark Phase 4A–4B `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `735e8c7` to return cleanly to `14644d5` (Phase 3C–3D).
+  - **Next selectable step**: Phase 4C (Blind Pin) & Phase 4D (Local PDF export) after physical verification or on explicit user go-ahead. Do **not** start Phase 4C automatically.
