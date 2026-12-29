@@ -17,6 +17,7 @@ import {
   OwnerCompanionPanel,
   type ActiveCompanionHandle,
 } from './room/OwnerCompanionPanel';
+import type { PrivateDraftInput } from './room/PrivateDraftReview';
 import { RoomMediaPanel } from './room/RoomMediaPanel';
 import { useStudyRoomRtc } from './room/useStudyRoomRtc';
 import {
@@ -135,6 +136,7 @@ export function App({ userAgentOverride }: AppProps) {
   const companionPcRef = useRef<CompanionPeerConnection | null>(null);
   const companionPeerIdRef = useRef<string | null>(null);
   const [activeCompanion, setActiveCompanion] = useState<ActiveCompanionHandle | null>(null);
+  const [privateDraft, setPrivateDraft] = useState<PrivateDraftInput | null>(null);
   const incomingSignalRef = useRef<
     ((msg: Extract<import('@platform-lounge/protocol').ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>) => void) | null
   >(null);
@@ -155,6 +157,11 @@ export function App({ userAgentOverride }: AppProps) {
     companionPcRef.current = null;
     companionPeerIdRef.current = null;
     setActiveCompanion(null);
+    setPrivateDraft((prev) =>
+      prev && (prev.source === 'companion-shutter' || prev.source === 'companion-import')
+        ? null
+        : prev
+    );
   }, []);
 
   const syncLocation = useCallback(() => {
@@ -278,6 +285,13 @@ export function App({ userAgentOverride }: AppProps) {
                       : prev
                   );
                 },
+                onTransferChannel: (channel) => {
+                  setActiveCompanion((prev) =>
+                    prev && prev.pairGen === info.pairGen
+                      ? { ...prev, transferChannel: channel }
+                      : prev
+                  );
+                },
               },
             });
             companionPcRef.current = cpc;
@@ -287,6 +301,7 @@ export function App({ userAgentOverride }: AppProps) {
               rtcState: cpc.getState(),
               remoteStream: null,
               controlChannel: cpc.getControlChannel(),
+              transferChannel: cpc.getTransferChannel(),
             });
             void cpc.startOffer();
           },
@@ -396,6 +411,7 @@ export function App({ userAgentOverride }: AppProps) {
 
   const handleLeaveRoom = useCallback(() => {
     closeCompanionLink();
+    setPrivateDraft(null);
     clientRef.current?.leave();
     clientRef.current = null;
     setActiveSession(null);
@@ -445,7 +461,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 3A–3B Companion</span>
+          <span className="phase-pill">Phase 3C–3D Capture &amp; Import</span>
         </div>
       </header>
 
@@ -563,6 +579,8 @@ export function App({ userAgentOverride }: AppProps) {
               onRetryTransfer={(pageId, peerId) => {
                 void rtc.retryTransfer(pageId, peerId);
               }}
+              privateDraft={privateDraft}
+              onPrivateDraftChange={setPrivateDraft}
             />
 
             <OwnerCompanionPanel
@@ -570,6 +588,7 @@ export function App({ userAgentOverride }: AppProps) {
               sessionToken={activeSession.sessionToken}
               activeCompanion={activeCompanion}
               onRevokeCompanion={handleRevokeCompanion}
+              onDraftReceived={setPrivateDraft}
             />
 
             <section className="roster-box" aria-labelledby="roster-heading">

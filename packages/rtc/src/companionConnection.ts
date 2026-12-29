@@ -1,5 +1,6 @@
 import {
   COMPANION_CONTROL_CHANNEL_LABEL,
+  COMPANION_TRANSFER_CHANNEL_LABEL,
   type IceCandidatePayload,
 } from '@platform-lounge/protocol';
 import { DEFAULT_STUN_SERVERS, type PeerConnectionState } from './peerConnection.js';
@@ -13,6 +14,7 @@ export interface CompanionPeerConnectionCallbacks {
   onStateChange(state: PeerConnectionState): void;
   onRemoteVideoStream?(stream: MediaStream): void;
   onControlChannel(channel: RTCDataChannel): void;
+  onTransferChannel?(channel: RTCDataChannel): void;
 }
 
 export interface CompanionPeerConnectionOptions {
@@ -29,7 +31,7 @@ export interface CompanionPeerConnectionOptions {
  *
  * Audio Hard Rule:
  * - Zero audio transceivers, zero audio tracks, zero audio playback.
- * - Owner creates the ordered `companion-control` DataChannel and initiates the offer.
+ * - Owner creates the ordered `companion-control` and `companion-transfer` DataChannels and initiates the offer.
  * - Companion attaches only its video track and answers.
  */
 export class CompanionPeerConnection {
@@ -40,6 +42,7 @@ export class CompanionPeerConnection {
   private readonly callbacks: CompanionPeerConnectionCallbacks;
   private readonly pendingIce: IceCandidatePayload[] = [];
   private controlChannel: RTCDataChannel | null = null;
+  private transferChannel: RTCDataChannel | null = null;
   private state: PeerConnectionState = 'idle';
   private closed = false;
 
@@ -63,10 +66,15 @@ export class CompanionPeerConnection {
       if (typeof this.pc.addTransceiver === 'function') {
         this.pc.addTransceiver('video', { direction: 'recvonly' });
       }
-      const channel = this.pc.createDataChannel(COMPANION_CONTROL_CHANNEL_LABEL, {
+      const control = this.pc.createDataChannel(COMPANION_CONTROL_CHANNEL_LABEL, {
         ordered: true,
       });
-      this.attachControlChannel(channel);
+      this.attachControlChannel(control);
+
+      const transfer = this.pc.createDataChannel(COMPANION_TRANSFER_CHANNEL_LABEL, {
+        ordered: true,
+      });
+      this.attachTransferChannel(transfer);
     }
 
     this.setState('connecting');
@@ -78,6 +86,10 @@ export class CompanionPeerConnection {
 
   public getControlChannel(): RTCDataChannel | null {
     return this.controlChannel;
+  }
+
+  public getTransferChannel(): RTCDataChannel | null {
+    return this.transferChannel;
   }
 
   /**
@@ -164,6 +176,12 @@ export class CompanionPeerConnection {
     }
     this.controlChannel = null;
     try {
+      this.transferChannel?.close();
+    } catch {
+      // Ignore close errors.
+    }
+    this.transferChannel = null;
+    try {
       this.pc.close();
     } catch {
       // Ignore close errors.
@@ -199,6 +217,8 @@ export class CompanionPeerConnection {
       }
       if (event.channel.label === COMPANION_CONTROL_CHANNEL_LABEL) {
         this.attachControlChannel(event.channel);
+      } else if (event.channel.label === COMPANION_TRANSFER_CHANNEL_LABEL) {
+        this.attachTransferChannel(event.channel);
       }
     };
 
@@ -209,6 +229,12 @@ export class CompanionPeerConnection {
   private attachControlChannel(channel: RTCDataChannel): void {
     this.controlChannel = channel;
     this.callbacks.onControlChannel(channel);
+  }
+
+  private attachTransferChannel(channel: RTCDataChannel): void {
+    this.transferChannel = channel;
+    channel.binaryType = 'arraybuffer';
+    this.callbacks.onTransferChannel?.(channel);
   }
 
   private async flushPendingIce(): Promise<void> {

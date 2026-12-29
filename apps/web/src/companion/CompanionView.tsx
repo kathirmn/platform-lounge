@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PhoneCameraController,
+  captureStillFromCamera,
+  sanitizeAndNormalizeImage,
   type CameraTrackLike,
 } from '@platform-lounge/camera';
 import {
@@ -10,6 +12,7 @@ import {
   type CompanionRedeemResponse,
 } from '@platform-lounge/protocol';
 import { CompanionPeerConnection, type PeerConnectionState } from '@platform-lounge/rtc';
+import { PageTransferSession } from '@platform-lounge/transfer';
 import {
   ApiError,
   SignalingClient,
@@ -41,16 +44,31 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     paused: false,
   });
   const [lastCommandSummary, setLastCommandSummary] = useState<string | null>(null);
+  const [draftStatus, setDraftStatus] = useState<string | null>(null);
+  const [transferReady, setTransferReady] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const controllerRef = useRef<PhoneCameraController | null>(null);
   const pcRef = useRef<CompanionPeerConnection | null>(null);
   const clientRef = useRef<SignalingClient | null>(null);
   const controlChannelRef = useRef<RTCDataChannel | null>(null);
+  const transferSessionRef = useRef<PageTransferSession | null>(null);
+  const activeTransferIdRef = useRef<string | null>(null);
   const redeemedOnceRef = useRef(false);
 
   const teardownAll = useCallback(async () => {
+    if (transferSessionRef.current) {
+      if (activeTransferIdRef.current) {
+        transferSessionRef.current.abortTransfer(activeTransferIdRef.current, 'companion_revoked');
+        activeTransferIdRef.current = null;
+      }
+      transferSessionRef.current.destroy();
+      transferSessionRef.current = null;
+    }
+    setTransferReady(false);
+
     if (controllerRef.current) {
       await controllerRef.current.revoke();
       controllerRef.current = null;
@@ -143,6 +161,39 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     };
   }, [teardownAll]);
 
+  const sendPrivateDraftToOwner = useCallback(
+    async (params: {
+      bytes: Uint8Array;
+      mimeType: 'image/jpeg' | 'image/png';
+      pageId: string;
+      label: string;
+    }) => {
+      const session = transferSessionRef.current;
+      if (!session) {
+        setDraftStatus('Transfer channel not ready yet.');
+        return;
+      }
+      const transferId = `cdraft_${Date.now()}`;
+      activeTransferIdRef.current = transferId;
+      setDraftStatus(`Sending private draft (${params.label})…`);
+      const res = await session.sendPage({
+        transferId,
+        pageId: params.pageId,
+        mimeType: params.mimeType,
+        bytes: params.bytes,
+      });
+      if (activeTransferIdRef.current === transferId) {
+        activeTransferIdRef.current = null;
+      }
+      if (res.status === 'delivered') {
+        setDraftStatus('Private draft sent to your laptop for review.');
+      } else {
+        setDraftStatus(`Draft transfer failed (${res.reason ?? 'interrupted'}).`);
+      }
+    },
+    []
+  );
+
   const handleApproveAndStartCamera = useCallback(async () => {
     if (!redeemed) {
       return;
@@ -224,6 +275,14 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               onSignalAnswer: (to, sdp) => client.sendAnswer(to, sdp),
               onSignalIce: (to, candidate) => client.sendIce(to, candidate),
               onStateChange: (nextState) => setRtcState(nextState),
+              onTransferChannel: (channel) => {
+                transferSessionRef.current?.destroy();
+                const syncTransferOpen = () => setTransferReady(channel.readyState === 'open');
+                transferSessionRef.current = new PageTransferSession({ channel });
+                channel.addEventListener('open', syncTransferOpen);
+                channel.addEventListener('close', syncTransferOpen);
+                syncTransferOpen();
+              },
               onControlChannel: (channel) => {
                 controlChannelRef.current = channel;
                 const sendCapabilities = () => {
@@ -236,13 +295,43 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
                   if (typeof event.data !== 'string' || !controllerRef.current) {
                     return;
                   }
-                  void controllerRef.current.handleCommand(event.data).then((result) => {
+                  void controllerRef.current.handleCommand(event.data).then(async (result) => {
                     setSettings(result.settings);
                     setLastCommandSummary(
                       `${result.action}: ${result.status}${result.reason ? ` (${result.reason})` : ''}`
                     );
                     if (channel.readyState === 'open') {
                       channel.send(JSON.stringify(result));
+                    }
+
+                    // Phase 3C: execute real phone-side capture ladder and send private draft to owner.
+                    if (
+                      result.action === 'shutter' &&
+                      result.status === 'applied' &&
+                      !controllerRef.current?.isRevoked() &&
+                      !controllerRef.current?.isPaused()
+                    ) {
+                      try {
+                        setDraftStatus('Capturing full-resolution still…');
+                        const captured = await captureStillFromCamera({
+                          track: videoTrack as unknown as CameraTrackLike,
+                          videoElement: videoRef.current,
+                        });
+                        const sanitized = await sanitizeAndNormalizeImage(
+                          captured.bytes,
+                          captured.mimeType
+                        );
+                        await sendPrivateDraftToOwner({
+                          bytes: sanitized.bytes,
+                          mimeType: sanitized.mimeType,
+                          pageId: `shutter_${result.reqId}`,
+                          label: `capture (${captured.method})`,
+                        });
+                      } catch (capErr) {
+                        setDraftStatus(
+                          capErr instanceof Error ? capErr.message : 'Camera capture failed.'
+                        );
+                      }
                     }
                   });
                 });
@@ -278,7 +367,32 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
 
     clientRef.current = client;
     client.connect(redeemed.wsTicket);
-  }, [redeemed, teardownAll]);
+  }, [redeemed, sendPrivateDraftToOwner, teardownAll]);
+
+  const handleGalleryImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) {
+      return;
+    }
+    setErrorMessage(null);
+    try {
+      setDraftStatus('Validating & stripping metadata…');
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      const sanitized = await sanitizeAndNormalizeImage(rawBytes, file.type);
+      await sendPrivateDraftToOwner({
+        bytes: sanitized.bytes,
+        mimeType: sanitized.mimeType,
+        pageId: `import_${Date.now()}`,
+        label: file.name || 'imported-photo',
+      });
+    } catch (err) {
+      setDraftStatus(null);
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Could not import that image file.'
+      );
+    }
+  };
 
   const handleTogglePause = useCallback(async () => {
     if (!controllerRef.current) {
@@ -332,8 +446,9 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
         <p className="eyebrow">Phone camera unpaired</p>
         <h1 className="hero-title">Camera stopped &amp; unpaired</h1>
         <p className="lead-text">
-          All video tracks have been stopped, torch forced off, and this pairing generation is
-          permanently revoked. Scan a new QR code from your laptop to pair again.
+          All video tracks have been stopped, torch forced off, pending drafts aborted, and this
+          pairing generation is permanently revoked. Scan a new QR code from your laptop to pair
+          again.
         </p>
         <button type="button" className="btn btn-primary" onClick={onExit}>
           Done
@@ -401,7 +516,8 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       </div>
 
       <p className="panel-note">
-        Video only (no mic/speaker). Classmates cannot see this viewfinder.
+        Video only (no mic/speaker). Captured photos and imports go privately to your laptop first —
+        classmates see nothing until you approve.
       </p>
 
       <div className="viewfinder-box">
@@ -422,13 +538,39 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
         </p>
       )}
 
+      {draftStatus && (
+        <p className="feedback feedback-success" role="status" data-testid="companion-draft-status">
+          {draftStatus}
+        </p>
+      )}
+
       {errorMessage && (
         <div className="feedback feedback-error" role="alert">
           {errorMessage}
         </div>
       )}
 
+      <input
+        ref={importInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="sr-only"
+        onChange={(e) => {
+          void handleGalleryImport(e);
+        }}
+        data-testid="companion-import-input"
+      />
+
       <div className="action-row" style={{ marginTop: '0.85rem' }}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={!transferReady}
+          onClick={() => importInputRef.current?.click()}
+          data-testid="companion-import-button"
+        >
+          Import gallery / screenshot
+        </button>
         <button
           type="button"
           className="btn btn-secondary"

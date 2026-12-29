@@ -8,6 +8,7 @@ import { PROTOCOL_VERSION } from './signaling.js';
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 export const MAX_COMPANIONS_PER_ROOM = 1;
 export const COMPANION_CONTROL_CHANNEL_LABEL = 'companion-control';
+export const COMPANION_TRANSFER_CHANNEL_LABEL = 'companion-transfer';
 export const SEEN_REQ_IDS_LIMIT = 200;
 
 export type CameraRotationDegrees = 0 | 90 | 180 | 270;

@@ -1,5 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { sanitizeAndNormalizeImage } from '@platform-lounge/camera';
 import type { PeerConnectionState } from '@platform-lounge/rtc';
+import { PrivateDraftReview, type PrivateDraftInput } from './PrivateDraftReview';
+import { SinglePhoneCaptureModal } from './SinglePhoneCaptureModal';
 import { generateSyntheticTestPng } from './syntheticImage';
 import type { OutboundTransferView, ReceivedPageView } from './useStudyRoomRtc';
 
@@ -60,6 +63,8 @@ interface RoomMediaPanelProps {
   readonly transferError: string | null;
   readonly onSendPage: (bytes: Uint8Array, mimeType: string, label: string) => void;
   readonly onRetryTransfer: (pageId: string, peerId: string) => void;
+  readonly privateDraft: PrivateDraftInput | null;
+  readonly onPrivateDraftChange: (draft: PrivateDraftInput | null) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -85,9 +90,13 @@ export function RoomMediaPanel({
   transferError,
   onSendPage,
   onRetryTransfer,
+  privateDraft,
+  onPrivateDraftChange,
 }: RoomMediaPanelProps) {
   const unlockCounterRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [singlePhoneOpen, setSinglePhoneOpen] = useState(false);
+  const [localImportError, setLocalImportError] = useState<string | null>(null);
 
   const remoteEntries = Object.entries(remoteStreams);
 
@@ -101,12 +110,26 @@ export function RoomMediaPanel({
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file) {
       return;
     }
-    const buffer = await file.arrayBuffer();
-    onSendPage(new Uint8Array(buffer), file.type, file.name);
-    event.target.value = '';
+    setLocalImportError(null);
+    try {
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      const sanitized = await sanitizeAndNormalizeImage(rawBytes, file.type);
+      onPrivateDraftChange({
+        draftId: `local_${Date.now()}`,
+        source: 'local-picker',
+        label: file.name || 'selected-photo.jpg',
+        bytes: sanitized.bytes,
+        mimeType: sanitized.mimeType,
+      });
+    } catch (err) {
+      setLocalImportError(
+        err instanceof Error ? err.message : 'Could not open the selected image file.'
+      );
+    }
   };
 
   const handleSendSynthetic = () => {
@@ -191,6 +214,28 @@ export function RoomMediaPanel({
         ))}
       </section>
 
+      {singlePhoneOpen && (
+        <SinglePhoneCaptureModal
+          onCaptured={(draft) => {
+            setSinglePhoneOpen(false);
+            onPrivateDraftChange(draft);
+          }}
+          onCancel={() => setSinglePhoneOpen(false)}
+        />
+      )}
+
+      {privateDraft && (
+        <PrivateDraftReview
+          draft={privateDraft}
+          canShareWithRoom={hasOpenDataChannel}
+          onDiscard={() => onPrivateDraftChange(null)}
+          onShareApproved={(approved) => {
+            onSendPage(approved.bytes, approved.mimeType, approved.label);
+            onPrivateDraftChange(null);
+          }}
+        />
+      )}
+
       <section
         className="transfer-panel"
         aria-labelledby="transfer-heading"
@@ -209,8 +254,8 @@ export function RoomMediaPanel({
         </div>
 
         <p className="panel-note">
-          Pages transfer directly peer-to-peer in verified 16 KiB chunks (max 2 MiB) and never
-          cross the signaling server.
+          Capture with this device or pick a photo to review privately (crop, EXIF strip, Ink
+          Boost) before sharing over direct 16 KiB DataChannel chunks.
         </p>
 
         <div className="action-row">
@@ -227,11 +272,18 @@ export function RoomMediaPanel({
           <button
             type="button"
             className="btn btn-secondary"
-            disabled={!hasOpenDataChannel}
+            onClick={() => setSinglePhoneOpen(true)}
+            data-testid="use-this-phone-button"
+          >
+            Use this phone
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
             onClick={() => fileInputRef.current?.click()}
             data-testid="pick-page-button"
           >
-            Choose image
+            Choose photo
           </button>
           <button
             type="button"
@@ -244,9 +296,9 @@ export function RoomMediaPanel({
           </button>
         </div>
 
-        {transferError && (
+        {(transferError || localImportError) && (
           <div className="feedback feedback-error" role="alert" data-testid="transfer-error">
-            {transferError}
+            {localImportError ?? transferError}
           </div>
         )}
 

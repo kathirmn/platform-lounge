@@ -11,8 +11,10 @@ import {
   type CompanionCommandResultMessage,
 } from '@platform-lounge/protocol';
 import type { PeerConnectionState } from '@platform-lounge/rtc';
+import { PageTransferSession } from '@platform-lounge/transfer';
 import { copyTextWithFallback } from '../lib/clipboard';
 import { ApiError, requestCompanionPair } from '../signaling/client';
+import type { PrivateDraftInput } from './PrivateDraftReview';
 
 export interface ActiveCompanionHandle {
   readonly companionPeerId: string;
@@ -20,6 +22,7 @@ export interface ActiveCompanionHandle {
   readonly rtcState: PeerConnectionState;
   readonly remoteStream: MediaStream | null;
   readonly controlChannel: RTCDataChannel | null;
+  readonly transferChannel: RTCDataChannel | null;
 }
 
 interface OwnerCompanionPanelProps {
@@ -27,6 +30,7 @@ interface OwnerCompanionPanelProps {
   readonly sessionToken: string;
   readonly activeCompanion: ActiveCompanionHandle | null;
   readonly onRevokeCompanion: (pairGen: number) => void;
+  readonly onDraftReceived: (draft: PrivateDraftInput) => void;
 }
 
 function makeReqId(): string {
@@ -44,6 +48,7 @@ export function OwnerCompanionPanel({
   sessionToken,
   activeCompanion,
   onRevokeCompanion,
+  onDraftReceived,
 }: OwnerCompanionPanelProps) {
   const [pairingUrl, setPairingUrl] = useState<string | null>(null);
   const [qrSvg, setQrSvg] = useState<string | null>(null);
@@ -62,6 +67,8 @@ export function OwnerCompanionPanel({
   const [lastResult, setLastResult] = useState<CompanionCommandResultMessage | null>(null);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const onDraftReceivedRef = useRef(onDraftReceived);
+  onDraftReceivedRef.current = onDraftReceived;
 
   // Countdown timer for 5-minute QR expiry.
   useEffect(() => {
@@ -106,6 +113,30 @@ export function OwnerCompanionPanel({
     }
     el.srcObject = activeCompanion?.remoteStream ?? null;
   }, [activeCompanion?.remoteStream]);
+
+  // Listen to companion-transfer DataChannel for incoming private drafts (phone -> owner only).
+  useEffect(() => {
+    const transferChannel = activeCompanion?.transferChannel;
+    if (!transferChannel) {
+      return;
+    }
+    const session = new PageTransferSession({
+      channel: transferChannel,
+      onPageReceived: (page) => {
+        const isImport = page.pageId.startsWith('import_');
+        onDraftReceivedRef.current({
+          draftId: page.transferId,
+          source: isImport ? 'companion-import' : 'companion-shutter',
+          label: isImport ? 'phone-import.jpg' : 'phone-capture.jpg',
+          bytes: page.bytes,
+          mimeType: page.mimeType,
+        });
+      },
+    });
+    return () => {
+      session.destroy();
+    };
+  }, [activeCompanion?.transferChannel]);
 
   // Listen to companion-control DataChannel messages.
   useEffect(() => {
