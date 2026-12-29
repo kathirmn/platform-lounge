@@ -13,6 +13,12 @@ import {
 
 const POINTER_TTL_MS = 1800;
 
+export interface RevealedPinMarker {
+  readonly label: string;
+  readonly color: string;
+  readonly point: Point2D;
+}
+
 export interface StudyCanvasProps {
   readonly page: SharedPageMeta;
   readonly imageUrl: string;
@@ -20,6 +26,10 @@ export interface StudyCanvasProps {
   readonly remotePointers: readonly RemotePointerState[];
   readonly authorPeerId: string;
   readonly mode?: 'room' | 'sketch-pad';
+  readonly inkLocked?: boolean;
+  readonly blindPinDraftPoint?: Point2D | null;
+  readonly onPlaceBlindPin?: (pt: Point2D) => void;
+  readonly revealedPins?: readonly RevealedPinMarker[];
   readonly onCommitStroke: (stroke: InkStroke) => void;
   readonly onUndo: (strokeId?: string) => void;
   readonly onPointerMove: (x: number, y: number) => void;
@@ -58,6 +68,10 @@ export function StudyCanvas({
   remotePointers,
   authorPeerId,
   mode = 'room',
+  inkLocked = false,
+  blindPinDraftPoint = null,
+  onPlaceBlindPin,
+  revealedPins = [],
   onCommitStroke,
   onUndo,
   onPointerMove,
@@ -301,8 +315,47 @@ export function StudyCanvas({
       ctx.restore();
     }
 
+    // Draw local private Blind Pin (strictly local until reveal).
+    if (blindPinDraftPoint) {
+      const pos = normalizedToViewport(blindPinDraftPoint.x, blindPinDraftPoint.y, transform);
+      ctx.save();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 10px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', pos.x, pos.y);
+      ctx.restore();
+    }
+
+    // Draw revealed Blind Pin markers side-by-side (numbered & color-coded).
+    for (const marker of revealedPins) {
+      const pos = normalizedToViewport(marker.point.x, marker.point.y, transform);
+      ctx.save();
+      ctx.fillStyle = marker.color;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 10px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(marker.label, pos.x, pos.y);
+      ctx.restore();
+    }
+
     ctx.restore();
   }, [
+    blindPinDraftPoint,
     color,
     page.height,
     page.orientation,
@@ -310,6 +363,7 @@ export function StudyCanvas({
     pan.x,
     pan.y,
     remotePointers,
+    revealedPins,
     strokes,
     tool,
     transform,
@@ -385,6 +439,12 @@ export function StudyCanvas({
 
     const norm = viewportToNormalized(local.x, local.y, transform);
     if (!norm) {
+      return;
+    }
+
+    // Blind Pin collecting mode: public drawing is locked; taps place private local pin only.
+    if (inkLocked) {
+      onPlaceBlindPin?.(norm);
       return;
     }
 
@@ -531,8 +591,11 @@ export function StudyCanvas({
           {mode === 'sketch-pad' ? 'Phone Sketch Pad' : 'Shared study canvas'}
         </h2>
         <div className="canvas-meta-badges">
-          <span className="badge badge-success" data-testid="study-canvas-live-badge">
-            Live shared ink · rev {page.pageRevision}
+          <span
+            className={`badge ${inkLocked ? 'badge-warning' : 'badge-success'}`}
+            data-testid="study-canvas-live-badge"
+          >
+            {inkLocked ? `Public ink paused · rev ${page.pageRevision}` : `Live shared ink · rev ${page.pageRevision}`}
           </span>
           <span className="badge badge-neutral" data-testid="study-canvas-stroke-count">
             {strokes.length} {strokes.length === 1 ? 'stroke' : 'strokes'}
@@ -545,6 +608,7 @@ export function StudyCanvas({
           <button
             type="button"
             className={`btn btn-compact ${tool === 'pointer' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+            disabled={inkLocked}
             onClick={() => {
               setPanMode(false);
               setTool('pointer');
@@ -556,6 +620,7 @@ export function StudyCanvas({
           <button
             type="button"
             className={`btn btn-compact ${tool === 'pen' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+            disabled={inkLocked}
             onClick={() => {
               setPanMode(false);
               setTool('pen');
@@ -567,6 +632,7 @@ export function StudyCanvas({
           <button
             type="button"
             className={`btn btn-compact ${tool === 'highlighter' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+            disabled={inkLocked}
             onClick={() => {
               setPanMode(false);
               setTool('highlighter');
@@ -593,6 +659,7 @@ export function StudyCanvas({
               className={`color-swatch ${color === swatch.value ? 'color-swatch-active' : ''}`}
               style={{ backgroundColor: swatch.value }}
               aria-label={`${swatch.label} ink`}
+              disabled={inkLocked}
               onClick={() => setColor(swatch.value)}
               data-testid={`ink-color-${swatch.label.toLowerCase()}`}
             />
@@ -603,7 +670,7 @@ export function StudyCanvas({
           <button
             type="button"
             className="btn btn-secondary btn-compact"
-            disabled={!myLatestStroke}
+            disabled={inkLocked || !myLatestStroke}
             onClick={() => onUndo(myLatestStroke?.strokeId)}
             data-testid="ink-undo-button"
           >
@@ -652,6 +719,7 @@ export function StudyCanvas({
           onPointerCancel={handlePointerCancel}
           onWheel={handleWheel}
           data-testid="study-canvas"
+          data-ink-locked={String(inkLocked)}
           data-zoom={zoom.toFixed(2)}
           data-pan-x={pan.x.toFixed(1)}
           data-pan-y={pan.y.toFixed(1)}

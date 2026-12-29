@@ -41,6 +41,7 @@ interface OwnerCompanionPanelProps {
   readonly activeCompanion: ActiveCompanionHandle | null;
   readonly activeSharedPage: ActiveSharedPageView | null;
   readonly inkStrokes: readonly InkStroke[];
+  readonly inkLocked: boolean;
   readonly onRevokeCompanion: (pairGen: number) => void;
   readonly onDraftReceived: (draft: PrivateDraftInput) => void;
   readonly onRelayCompanionStroke: (
@@ -73,6 +74,7 @@ export function OwnerCompanionPanel({
   activeCompanion,
   activeSharedPage,
   inkStrokes,
+  inkLocked,
   onRevokeCompanion,
   onDraftReceived,
   onRelayCompanionStroke,
@@ -290,9 +292,10 @@ export function OwnerCompanionPanel({
         pairGen: activeCompanion.pairGen,
         page: activeSharedPage.meta,
         strokes: inkStrokes,
+        inkLocked,
       })
     );
-  }, [activeCompanion, activeSharedPage, channelOpen, inkStrokes, settings.mode]);
+  }, [activeCompanion, activeSharedPage, channelOpen, inkLocked, inkStrokes, settings.mode]);
 
   const zoomCoalescer = useMemo(
     () =>

@@ -36,3 +36,23 @@ export {
 } from './protocol.js';
 
 export { InkPageStore, type RemotePointerState } from './store.js';
+
+export {
+  BlindPinStore,
+  EMPTY_CORRECTION_SUMMARY,
+  parseBlindPinMessage,
+  type BlindAnswerMessage,
+  type BlindPeerStatus,
+  type BlindPinMessage,
+  type BlindPinRoundState,
+  type BlindRevealMessage,
+  type BlindRoundEndMessage,
+  type BlindRoundPhase,
+  type BlindRoundStartMessage,
+  type BlindStatusMessage,
+  type BlindSummaryUpdateMessage,
+  type CorrectionResolution,
+  type LocalBlindPinDraft,
+  type PageCorrectionSummary,
+  type RevealedBlindAnswer,
+} from './blindPin.js';

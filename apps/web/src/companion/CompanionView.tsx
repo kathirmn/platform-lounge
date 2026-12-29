@@ -60,6 +60,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     null
   );
   const [sketchStrokes, setSketchStrokes] = useState<readonly InkStroke[]>([]);
+  const [sketchInkLocked, setSketchInkLocked] = useState(false);
   const [videoTrackEnabled, setVideoTrackEnabled] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -357,6 +358,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
                     }
                     pendingSketchMetaRef.current = sketchMsg.page;
                     setSketchStrokes(sketchMsg.strokes);
+                    setSketchInkLocked(Boolean(sketchMsg.inkLocked));
                     const key = `sketch_${sketchMsg.page.pageId}_r${sketchMsg.page.pageRevision}`;
                     const cachedUrl = sketchUrlsRef.current.get(key);
                     if (cachedUrl) {
@@ -735,6 +737,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               remotePointers={[]}
               authorPeerId={redeemed.ownerPeerId}
               mode="sketch-pad"
+              inkLocked={sketchInkLocked}
               onCommitStroke={handleSketchCommitStroke}
               onUndo={handleSketchUndo}
               onPointerMove={handleSketchPointerMove}

@@ -134,6 +134,7 @@ export interface CompanionInkSyncMessage {
   readonly pairGen: number;
   readonly page: SharedPageMeta;
   readonly strokes: readonly InkStroke[];
+  readonly inkLocked?: boolean;
 }
 
 export type CompanionSketchMessage =

@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BlindPinStore,
+  EMPTY_CORRECTION_SUMMARY,
   INK_PROTOCOL_VERSION,
   InkPageStore,
+  parseBlindPinMessage,
   parseInkMessage,
   validateAndStampCompanionStroke,
+  type BlindPinRoundState,
   type CompanionPointerMessage,
   type CompanionStrokeCommitMessage,
   type CompanionStrokeUndoMessage,
   type InkStroke,
+  type LocalBlindPinDraft,
+  type PageCorrectionSummary,
   type RemotePointerState,
   type SharedPageMeta,
 } from '@platform-lounge/ink';
@@ -67,6 +73,7 @@ export interface ActiveSharedPageView {
 export interface UseStudyRoomRtcOptions {
   readonly roomCode: string | null;
   readonly activePeerId: string | null;
+  readonly isHost: boolean;
   readonly localNickname: string;
   readonly peers: readonly PeerInfo[];
   readonly signalingConnectionState: ConnectionState;
@@ -121,6 +128,7 @@ async function decodeImageDimensions(blob: Blob): Promise<{ width: number; heigh
 export function useStudyRoomRtc({
   roomCode,
   activePeerId,
+  isHost,
   localNickname,
   peers,
   signalingConnectionState,
@@ -145,12 +153,24 @@ export function useStudyRoomRtc({
   const [inkStrokes, setInkStrokes] = useState<readonly InkStroke[]>([]);
   const [remotePointers, setRemotePointers] = useState<readonly RemotePointerState[]>([]);
 
+  // Phase 4C Blind Pin & revision summary state
+  const [blindRound, setBlindRound] = useState<BlindPinRoundState | null>(null);
+  const [blindLocalDraft, setBlindLocalDraft] = useState<LocalBlindPinDraft>({
+    lockedStatus: 'thinking',
+  });
+  const [pageSummary, setPageSummary] = useState<PageCorrectionSummary>({
+    ...EMPTY_CORRECTION_SUMMARY,
+  });
+
   const peersMapRef = useRef<Map<string, PeerInfo>>(new Map());
   const connectionsRef = useRef<Map<string, StudyPeerConnection>>(new Map());
   const transfersRef = useRef<Map<string, PageTransferSession>>(new Map());
   const inkChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const pointerChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const inkStoreRef = useRef<InkPageStore>(new InkPageStore());
+  const blindPinStoreRef = useRef<BlindPinStore>(new BlindPinStore());
+  const activePeerIdRef = useRef<string | null>(activePeerId);
+  activePeerIdRef.current = activePeerId;
   const pageRevisionRef = useRef<number>(0);
   const activeSharedPageRef = useRef<ActiveSharedPageView | null>(null);
   const receivedPageCacheRef = useRef<
@@ -187,14 +207,22 @@ export function useStudyRoomRtc({
     setRemotePointers(inkStoreRef.current.getRemotePointers());
   }, []);
 
+  const syncBlindStateFromStore = useCallback(() => {
+    setBlindRound(blindPinStoreRef.current.getRound());
+    setBlindLocalDraft(blindPinStoreRef.current.getLocalDraft());
+    setPageSummary(blindPinStoreRef.current.getSummary());
+  }, []);
+
   const activateSharedPage = useCallback(
     (next: ActiveSharedPageView) => {
       activeSharedPageRef.current = next;
       inkStoreRef.current.setActivePage(next.meta);
+      blindPinStoreRef.current.setActivePage(next.meta);
       setActiveSharedPage(next);
       syncInkStateFromStore();
+      syncBlindStateFromStore();
     },
-    [syncInkStateFromStore]
+    [syncBlindStateFromStore, syncInkStateFromStore]
   );
 
   // Prune expired remote pointers while any are visible.
@@ -277,6 +305,45 @@ export function useStudyRoomRtc({
         if (typeof event.data !== 'string') {
           return;
         }
+
+        // First check Phase 4C Blind Pin messages on the reliable `study-ink` channel.
+        const blindMsg = parseBlindPinMessage(event.data);
+        if (blindMsg) {
+          if (blindMsg.type === 'blind-round-start') {
+            if (blindPinStoreRef.current.applyRoundStart(blindMsg, remotePeerId)) {
+              syncBlindStateFromStore();
+            }
+          } else if (blindMsg.type === 'blind-status') {
+            if (blindPinStoreRef.current.applyPeerStatus(blindMsg, remotePeerId)) {
+              syncBlindStateFromStore();
+            }
+          } else if (blindMsg.type === 'blind-reveal') {
+            if (blindPinStoreRef.current.applyReveal(blindMsg, remotePeerId)) {
+              const myId = activePeerIdRef.current;
+              if (myId) {
+                const answerMsg = blindPinStoreRef.current.buildLocalAnswerMessage(myId);
+                if (answerMsg) {
+                  broadcastOnInkChannels(answerMsg);
+                }
+              }
+              syncBlindStateFromStore();
+            }
+          } else if (blindMsg.type === 'blind-answer') {
+            if (blindPinStoreRef.current.applyRevealedAnswer(blindMsg, remotePeerId)) {
+              syncBlindStateFromStore();
+            }
+          } else if (blindMsg.type === 'blind-round-end') {
+            if (blindPinStoreRef.current.applyRoundEnd(blindMsg, remotePeerId)) {
+              syncBlindStateFromStore();
+            }
+          } else if (blindMsg.type === 'blind-summary-update') {
+            if (blindPinStoreRef.current.applySummaryUpdate(blindMsg)) {
+              syncBlindStateFromStore();
+            }
+          }
+          return;
+        }
+
         const msg = parseInkMessage(event.data);
         if (!msg) {
           return;
@@ -314,6 +381,9 @@ export function useStudyRoomRtc({
         }
 
         if (msg.type === 'stroke-commit') {
+          if (blindPinStoreRef.current.isPublicInkLocked()) {
+            return;
+          }
           // Stamp remotePeerId so a peer cannot spoof another student's authorPeerId.
           const stampedMsg = {
             ...msg,
@@ -329,6 +399,9 @@ export function useStudyRoomRtc({
         }
 
         if (msg.type === 'stroke-undo') {
+          if (blindPinStoreRef.current.isPublicInkLocked()) {
+            return;
+          }
           if (inkStoreRef.current.applyStrokeUndo({ ...msg, authorPeerId: remotePeerId })) {
             syncInkStateFromStore();
           }
@@ -339,7 +412,7 @@ export function useStudyRoomRtc({
       channel.addEventListener('message', onMessage);
       syncActivePageOnOpen();
     },
-    [activateSharedPage, syncInkStateFromStore]
+    [activateSharedPage, broadcastOnInkChannels, syncBlindStateFromStore, syncInkStateFromStore]
   );
 
   const attachPointerChannel = useCallback(
@@ -524,6 +597,7 @@ export function useStudyRoomRtc({
       receivedPageCacheRef.current.clear();
       pendingPageActiveRef.current.clear();
       inkStoreRef.current.clear();
+      blindPinStoreRef.current.clear();
       activeSharedPageRef.current = null;
       pageRevisionRef.current = 0;
 
@@ -556,6 +630,9 @@ export function useStudyRoomRtc({
       setActiveSharedPage(null);
       setInkStrokes([]);
       setRemotePointers([]);
+      setBlindRound(null);
+      setBlindLocalDraft({ lockedStatus: 'thinking' });
+      setPageSummary({ ...EMPTY_CORRECTION_SUMMARY });
       return;
     }
 
@@ -566,6 +643,9 @@ export function useStudyRoomRtc({
     // Close connections for peers who left the room.
     for (const [peerId, pc] of connectionsRef.current.entries()) {
       if (!remoteIds.has(peerId)) {
+        if (blindPinStoreRef.current.markPeerDisconnected(peerId)) {
+          syncBlindStateFromStore();
+        }
         transfersRef.current.get(peerId)?.destroy();
         transfersRef.current.delete(peerId);
         inkChannelsRef.current.delete(peerId);
@@ -594,7 +674,7 @@ export function useStudyRoomRtc({
     for (const remoteId of remoteIds) {
       ensurePeerConnection(remoteId);
     }
-  }, [activePeerId, peers, ensurePeerConnection]);
+  }, [activePeerId, peers, ensurePeerConnection, syncBlindStateFromStore]);
 
   // Preserve mute state across WebSocket signaling reconnects — never auto-unmute.
   useEffect(() => {
@@ -923,7 +1003,7 @@ export function useStudyRoomRtc({
   const commitLocalStroke = useCallback(
     (stroke: InkStroke) => {
       const current = activeSharedPageRef.current;
-      if (!current || !activePeerId) {
+      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
         return;
       }
       const stamped: InkStroke = {
@@ -949,7 +1029,7 @@ export function useStudyRoomRtc({
   const undoLocalStroke = useCallback(
     (strokeId?: string) => {
       const current = activeSharedPageRef.current;
-      if (!current || !activePeerId) {
+      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
         return;
       }
       const targetId =
@@ -977,7 +1057,7 @@ export function useStudyRoomRtc({
   const sendLocalPointer = useCallback(
     (x: number, y: number) => {
       const current = activeSharedPageRef.current;
-      if (!current || !activePeerId) {
+      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
         return;
       }
       broadcastOnPointerChannels({
@@ -1015,7 +1095,7 @@ export function useStudyRoomRtc({
   const relayCompanionStroke = useCallback(
     (msg: CompanionStrokeCommitMessage, expectedPairGen: number): boolean => {
       const current = activeSharedPageRef.current;
-      if (!current || !activePeerId) {
+      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
         return false;
       }
       const stamped = validateAndStampCompanionStroke(
@@ -1040,7 +1120,7 @@ export function useStudyRoomRtc({
   const relayCompanionUndo = useCallback(
     (msg: CompanionStrokeUndoMessage, expectedPairGen: number): boolean => {
       const current = activeSharedPageRef.current;
-      if (!current || !activePeerId) {
+      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
         return false;
       }
       if (
@@ -1073,7 +1153,7 @@ export function useStudyRoomRtc({
   const relayCompanionPointer = useCallback(
     (msg: CompanionPointerMessage, expectedPairGen: number): boolean => {
       const current = activeSharedPageRef.current;
-      if (!current || !activePeerId) {
+      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
         return false;
       }
       if (
@@ -1100,6 +1180,130 @@ export function useStudyRoomRtc({
       return true;
     },
     [activePeerId, broadcastOnPointerChannels, localNickname]
+  );
+
+  // Phase 4C Blind Pin actions (strictly over `study-ink` DataChannel, zero signaling traffic).
+  const startBlindRound = useCallback(() => {
+    const current = activeSharedPageRef.current;
+    if (!current || !activePeerId || !isHost) {
+      return;
+    }
+    const participants = Array.from(peersMapRef.current.keys());
+    if (!participants.includes(activePeerId)) {
+      participants.unshift(activePeerId);
+    }
+    const msg = {
+      v: INK_PROTOCOL_VERSION,
+      type: 'blind-round-start' as const,
+      roomEpoch: current.meta.roomEpoch,
+      pageId: current.meta.pageId,
+      pageRevision: current.meta.pageRevision,
+      roundId: makeShortId('rnd'),
+      hostPeerId: activePeerId,
+      participants,
+    };
+    if (blindPinStoreRef.current.applyRoundStart(msg, activePeerId)) {
+      syncBlindStateFromStore();
+      broadcastOnInkChannels(msg);
+    }
+  }, [activePeerId, broadcastOnInkChannels, isHost, syncBlindStateFromStore]);
+
+  const updateBlindLocalDraft = useCallback(
+    (patch: Partial<Omit<LocalBlindPinDraft, 'lockedStatus'>>) => {
+      blindPinStoreRef.current.updateLocalDraft(patch);
+      syncBlindStateFromStore();
+    },
+    [syncBlindStateFromStore]
+  );
+
+  const lockBlindStatus = useCallback(
+    (status: 'ready' | 'pass') => {
+      if (!activePeerId) {
+        return;
+      }
+      const statusMsg = blindPinStoreRef.current.lockLocalStatus(activePeerId, status);
+      if (statusMsg) {
+        syncBlindStateFromStore();
+        broadcastOnInkChannels(statusMsg);
+      }
+    },
+    [activePeerId, broadcastOnInkChannels, syncBlindStateFromStore]
+  );
+
+  const revealBlindRound = useCallback(
+    (allowMissing: boolean) => {
+      const current = activeSharedPageRef.current;
+      const round = blindPinStoreRef.current.getRound();
+      if (!current || !activePeerId || !isHost || !round || round.phase !== 'collecting') {
+        return;
+      }
+      const pending = blindPinStoreRef.current.getPendingOrDisconnectedPeers();
+      if (pending.length > 0 && !allowMissing) {
+        return;
+      }
+      const revealMsg = {
+        v: INK_PROTOCOL_VERSION,
+        type: 'blind-reveal' as const,
+        roomEpoch: current.meta.roomEpoch,
+        pageId: current.meta.pageId,
+        pageRevision: current.meta.pageRevision,
+        roundId: round.roundId,
+        hostPeerId: activePeerId,
+        missingPeerIds: pending,
+      };
+      if (blindPinStoreRef.current.applyReveal(revealMsg, activePeerId)) {
+        broadcastOnInkChannels(revealMsg);
+        const answerMsg = blindPinStoreRef.current.buildLocalAnswerMessage(activePeerId);
+        if (answerMsg) {
+          broadcastOnInkChannels(answerMsg);
+        }
+        syncBlindStateFromStore();
+      }
+    },
+    [activePeerId, broadcastOnInkChannels, isHost, syncBlindStateFromStore]
+  );
+
+  const endBlindRound = useCallback(() => {
+    const current = activeSharedPageRef.current;
+    const round = blindPinStoreRef.current.getRound();
+    if (!current || !activePeerId || !isHost || !round) {
+      return;
+    }
+    const endMsg = {
+      v: INK_PROTOCOL_VERSION,
+      type: 'blind-round-end' as const,
+      roomEpoch: current.meta.roomEpoch,
+      pageId: current.meta.pageId,
+      pageRevision: current.meta.pageRevision,
+      roundId: round.roundId,
+      hostPeerId: activePeerId,
+    };
+    if (blindPinStoreRef.current.applyRoundEnd(endMsg, activePeerId)) {
+      syncBlindStateFromStore();
+      broadcastOnInkChannels(endMsg);
+    }
+  }, [activePeerId, broadcastOnInkChannels, isHost, syncBlindStateFromStore]);
+
+  const updatePageSummary = useCallback(
+    (next: PageCorrectionSummary) => {
+      const current = activeSharedPageRef.current;
+      if (!current) {
+        return;
+      }
+      const msg = {
+        v: INK_PROTOCOL_VERSION,
+        type: 'blind-summary-update' as const,
+        roomEpoch: current.meta.roomEpoch,
+        pageId: current.meta.pageId,
+        pageRevision: current.meta.pageRevision,
+        summary: next,
+      };
+      if (blindPinStoreRef.current.applySummaryUpdate(msg)) {
+        syncBlindStateFromStore();
+        broadcastOnInkChannels(msg);
+      }
+    },
+    [broadcastOnInkChannels, syncBlindStateFromStore]
   );
 
   const retryTransfer = useCallback(
@@ -1135,6 +1339,7 @@ export function useStudyRoomRtc({
               : 'disconnected';
 
   const hasOpenDataChannel = Object.values(channelOpenByPeer).some(Boolean);
+  const isInkLocked = blindRound !== null && blindRound.phase === 'collecting';
 
   return {
     isMuted,
@@ -1152,6 +1357,10 @@ export function useStudyRoomRtc({
     activeSharedPage,
     inkStrokes,
     remotePointers,
+    blindRound,
+    blindLocalDraft,
+    isInkLocked,
+    pageSummary,
     handleIncomingSignal,
     toggleMic,
     sendPage,
@@ -1163,5 +1372,11 @@ export function useStudyRoomRtc({
     relayCompanionStroke,
     relayCompanionUndo,
     relayCompanionPointer,
+    startBlindRound,
+    updateBlindLocalDraft,
+    lockBlindStatus,
+    revealBlindRound,
+    endBlindRound,
+    updatePageSummary,
   };
 }

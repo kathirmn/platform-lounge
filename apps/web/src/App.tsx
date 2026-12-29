@@ -144,6 +144,7 @@ export function App({ userAgentOverride }: AppProps) {
   const rtc = useStudyRoomRtc({
     roomCode: activeSession?.roomCode ?? null,
     activePeerId: activeSession?.peerId ?? null,
+    isHost: activeSession?.role === 'host',
     localNickname: activeSession?.nickname ?? 'Student',
     peers,
     signalingConnectionState: connectionState,
@@ -463,7 +464,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 4A–4B Shared Ink</span>
+          <span className="phase-pill">Phase 4C–4D Blind Pin &amp; PDF</span>
         </div>
       </header>
 
@@ -561,6 +562,8 @@ export function App({ userAgentOverride }: AppProps) {
 
             <RoomMediaPanel
               activePeerId={activeSession.peerId}
+              isHost={activeSession.role === 'host'}
+              peers={peers}
               rtcState={rtc.overallRtcState}
               isMuted={rtc.isMuted}
               micGranted={rtc.micGranted}
@@ -587,10 +590,20 @@ export function App({ userAgentOverride }: AppProps) {
               activeSharedPage={rtc.activeSharedPage}
               inkStrokes={rtc.inkStrokes}
               remotePointers={rtc.remotePointers}
+              blindRound={rtc.blindRound}
+              blindLocalDraft={rtc.blindLocalDraft}
+              isInkLocked={rtc.isInkLocked}
+              pageSummary={rtc.pageSummary}
               onCommitStroke={rtc.commitLocalStroke}
               onUndoStroke={rtc.undoLocalStroke}
               onPointerMove={rtc.sendLocalPointer}
               onPointerClear={rtc.clearLocalPointer}
+              onStartBlindRound={rtc.startBlindRound}
+              onUpdateBlindLocalDraft={rtc.updateBlindLocalDraft}
+              onLockBlindStatus={rtc.lockBlindStatus}
+              onRevealBlindRound={rtc.revealBlindRound}
+              onEndBlindRound={rtc.endBlindRound}
+              onUpdatePageSummary={rtc.updatePageSummary}
             />
 
             <OwnerCompanionPanel
@@ -599,6 +612,7 @@ export function App({ userAgentOverride }: AppProps) {
               activeCompanion={activeCompanion}
               activeSharedPage={rtc.activeSharedPage}
               inkStrokes={rtc.inkStrokes}
+              inkLocked={rtc.isInkLocked}
               onRevokeCompanion={handleRevokeCompanion}
               onDraftReceived={setPrivateDraft}
               onRelayCompanionStroke={rtc.relayCompanionStroke}

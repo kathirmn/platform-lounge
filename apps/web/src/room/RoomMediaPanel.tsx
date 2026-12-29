@@ -1,8 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { sanitizeAndNormalizeImage } from '@platform-lounge/camera';
-import type { InkStroke, RemotePointerState } from '@platform-lounge/ink';
+import type {
+  BlindPinRoundState,
+  InkStroke,
+  LocalBlindPinDraft,
+  PageCorrectionSummary,
+  RemotePointerState,
+} from '@platform-lounge/ink';
+import type { PeerInfo } from '@platform-lounge/protocol';
 import type { PeerConnectionState } from '@platform-lounge/rtc';
-import { StudyCanvas } from '../canvas/StudyCanvas';
+import { BlindPinPanel } from '../canvas/BlindPinPanel';
+import { getPinColorForIndex } from '../canvas/pinColors';
+import { StudyCanvas, type RevealedPinMarker } from '../canvas/StudyCanvas';
+import { PdfPreviewModal } from '../export/PdfPreviewModal';
 import { PrivateDraftReview, type PrivateDraftInput } from './PrivateDraftReview';
 import { SinglePhoneCaptureModal } from './SinglePhoneCaptureModal';
 import { generateSyntheticTestPng } from './syntheticImage';
@@ -55,6 +65,8 @@ function RemoteAudioElement({
 
 interface RoomMediaPanelProps {
   readonly activePeerId: string;
+  readonly isHost: boolean;
+  readonly peers: readonly PeerInfo[];
   readonly rtcState: PeerConnectionState;
   readonly isMuted: boolean;
   readonly micGranted: boolean;
@@ -75,10 +87,22 @@ interface RoomMediaPanelProps {
   readonly activeSharedPage: ActiveSharedPageView | null;
   readonly inkStrokes: readonly InkStroke[];
   readonly remotePointers: readonly RemotePointerState[];
+  readonly blindRound: BlindPinRoundState | null;
+  readonly blindLocalDraft: LocalBlindPinDraft;
+  readonly isInkLocked: boolean;
+  readonly pageSummary: PageCorrectionSummary;
   readonly onCommitStroke: (stroke: InkStroke) => void;
   readonly onUndoStroke: (strokeId?: string) => void;
   readonly onPointerMove: (x: number, y: number) => void;
   readonly onPointerClear: () => void;
+  readonly onStartBlindRound: () => void;
+  readonly onUpdateBlindLocalDraft: (
+    patch: Partial<Omit<LocalBlindPinDraft, 'lockedStatus'>>
+  ) => void;
+  readonly onLockBlindStatus: (status: 'ready' | 'pass') => void;
+  readonly onRevealBlindRound: (allowMissing: boolean) => void;
+  readonly onEndBlindRound: () => void;
+  readonly onUpdatePageSummary: (next: PageCorrectionSummary) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -90,6 +114,8 @@ function formatBytes(bytes: number): string {
 
 export function RoomMediaPanel({
   activePeerId,
+  isHost,
+  peers,
   rtcState,
   isMuted,
   micGranted,
@@ -110,15 +136,44 @@ export function RoomMediaPanel({
   activeSharedPage,
   inkStrokes,
   remotePointers,
+  blindRound,
+  blindLocalDraft,
+  isInkLocked,
+  pageSummary,
   onCommitStroke,
   onUndoStroke,
   onPointerMove,
   onPointerClear,
+  onStartBlindRound,
+  onUpdateBlindLocalDraft,
+  onLockBlindStatus,
+  onRevealBlindRound,
+  onEndBlindRound,
+  onUpdatePageSummary,
 }: RoomMediaPanelProps) {
   const unlockCounterRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [singlePhoneOpen, setSinglePhoneOpen] = useState(false);
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const [localImportError, setLocalImportError] = useState<string | null>(null);
+
+  const revealedPins: readonly RevealedPinMarker[] = useMemo(() => {
+    if (!blindRound || blindRound.phase !== 'revealed') {
+      return [];
+    }
+    const markers: RevealedPinMarker[] = [];
+    blindRound.participants.forEach((pid, idx) => {
+      const ans = blindRound.revealedAnswers[pid];
+      if (ans?.state === 'answered' && ans.pin) {
+        markers.push({
+          label: `#${idx + 1}`,
+          color: getPinColorForIndex(idx),
+          point: ans.pin,
+        });
+      }
+    });
+    return markers;
+  }, [blindRound]);
 
   const remoteEntries = Object.entries(remoteStreams);
 
@@ -259,18 +314,59 @@ export function RoomMediaPanel({
       )}
 
       {activeSharedPage && (
-        <StudyCanvas
-          page={activeSharedPage.meta}
-          imageUrl={activeSharedPage.objectUrl}
-          strokes={inkStrokes}
-          remotePointers={remotePointers}
-          authorPeerId={activePeerId}
-          mode="room"
-          onCommitStroke={onCommitStroke}
-          onUndo={onUndoStroke}
-          onPointerMove={onPointerMove}
-          onPointerClear={onPointerClear}
-        />
+        <>
+          <StudyCanvas
+            page={activeSharedPage.meta}
+            imageUrl={activeSharedPage.objectUrl}
+            strokes={inkStrokes}
+            remotePointers={remotePointers}
+            authorPeerId={activePeerId}
+            mode="room"
+            inkLocked={isInkLocked}
+            blindPinDraftPoint={
+              isInkLocked && blindLocalDraft.lockedStatus === 'thinking'
+                ? (blindLocalDraft.pin ?? null)
+                : isInkLocked && blindLocalDraft.lockedStatus === 'ready'
+                  ? (blindLocalDraft.pin ?? null)
+                  : null
+            }
+            onPlaceBlindPin={
+              isInkLocked && blindLocalDraft.lockedStatus === 'thinking'
+                ? (pt) => onUpdateBlindLocalDraft({ pin: pt })
+                : undefined
+            }
+            revealedPins={revealedPins}
+            onCommitStroke={onCommitStroke}
+            onUndo={onUndoStroke}
+            onPointerMove={onPointerMove}
+            onPointerClear={onPointerClear}
+          />
+
+          <BlindPinPanel
+            isHost={isHost}
+            activePeerId={activePeerId}
+            peers={peers}
+            round={blindRound}
+            localDraft={blindLocalDraft}
+            summary={pageSummary}
+            onStartRound={onStartBlindRound}
+            onUpdateLocalDraft={onUpdateBlindLocalDraft}
+            onLockStatus={onLockBlindStatus}
+            onReveal={onRevealBlindRound}
+            onEndRound={onEndBlindRound}
+            onUpdateSummary={onUpdatePageSummary}
+            onOpenPdfPreview={() => setPdfPreviewOpen(true)}
+          />
+
+          {pdfPreviewOpen && (
+            <PdfPreviewModal
+              page={activeSharedPage}
+              strokes={inkStrokes}
+              summary={pageSummary}
+              onClose={() => setPdfPreviewOpen(false)}
+            />
+          )}
+        </>
       )}
 
       <section
