@@ -6,7 +6,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 - [x] Phase 0 — Open a room from a shared link (`PASS`)
 - [x] Phase 1 — Introduce peers over WebSockets (`PASS`)
-- [ ] Phase 2 — Make voice and page delivery reliable
+- [ ] Phase 2 — Make voice and page delivery reliable (`PENDING` — all local & live deployed automated checks pass; awaiting two-physical-machine acoustic sound/echo check)
 - [ ] Phase 3 — Pair the phone as a private accessory
 - [ ] Phase 4 — Turn the phone into a drawing pad
 - [ ] Phase 5 — Connect four people and recover failures
@@ -92,3 +92,50 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `ab40a57` to return to `f136f89` (Phase 0 `PASS`).
   - **Next selectable step**: Phase 2 — Make voice and page delivery reliable.
+
+### Phase 2 • Make voice and page delivery reliable
+
+- Status — PENDING (Automated local & live deployed browser verification: **PASS**; two-physical-machine acoustic sound & echo check: **PENDING**)
+- Revision and files — Commit `a8dd943` (pushed to `origin/main` and promoted to `https://platform-lounge.mnkathir2004.workers.dev/`, confirmed via `/api/health` returning `{"ok":true,"phase":"2","buildId":"phase2-20261229-01"}`):
+  - Worker security hardening & health: `apps/worker/src/buildInfo.ts`, `apps/worker/src/index.ts` (`GET /api/health`), `apps/worker/src/room/RoomDurableObject.ts` (hardened `/reconnect` cryptographic 192-bit token validation + constant-time hash check), `apps/worker/src/room/RoomDurableObject.test.ts`
+  - RTC engine: `packages/rtc/package.json`, `packages/rtc/tsconfig.json`, `packages/rtc/src/peerConnection.ts`, `packages/rtc/src/index.ts`, `packages/rtc/src/peerConnection.test.ts`
+  - Reliable chunked transfer engine: `packages/transfer/package.json`, `packages/transfer/tsconfig.json`, `packages/transfer/src/transfer.ts`, `packages/transfer/src/index.ts`, `packages/transfer/src/transfer.test.ts`
+  - Web Room UI & hooks: `apps/web/package.json`, `apps/web/src/room/syntheticImage.ts`, `apps/web/src/room/useStudyRoomRtc.ts`, `apps/web/src/room/RoomMediaPanel.tsx`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`
+  - Workspace, E2E & docs: `package.json`, `package-lock.json`, `eslint.config.mjs`, `playwright.config.ts`, `tests/e2e/phase1.spec.ts`, `tests/e2e/phase2.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes —
+  - `npm install` → exit `0`
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: 7 test files, 37/37 tests passed) → exit `0`
+  - `npm run build` (`protocol` + `rtc` + `transfer` + `web` production bundle) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`) → exit `0`
+  - `npm run test:e2e` (local `wrangler dev` on `127.0.0.1:8787`: 6/6 tests passed — Phase 0, Phase 1, Phase 2) → exit `0`
+  - `curl -sS https://platform-lounge.mnkathir2004.workers.dev/api/health` → exit `0` (`{"ok":true,"phase":"2","buildId":"phase2-20261229-01"}`)
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase2.spec.ts` (live deployed Cloudflare Workers + DO + STUN: 1/1 passed in 3.4s) → exit `0`
+  - Live browser visual inspection (`browser` subagent on `https://platform-lounge.mnkathir2004.workers.dev/`, 1280×800 desktop + 390×844 mobile) → completed with zero console errors, zero startup permission prompts, and zero horizontal overflow on mobile.
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (two isolated browser contexts with `--use-fake-device-for-media-stream` and `--use-fake-ui-for-media-stream`) against both local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/` + `stun:stun.cloudflare.com:3478`).
+  - Live visual inspection: host-verified `https://platform-lounge.mnkathir2004.workers.dev` at 1280×800 desktop and 390×844 mobile viewports (evidence screenshot: `browser_evidence/271527b9c55020d176b5a2226c599589/final_step_12.png`).
+  - Physical two-machine acoustic sound & echo check: **not yet run** (automated fake audio streams do not replace two separate physical machines for acoustic echo/feedback verification).
+- Expected outcome and observed result —
+  - Both peers join muted with camera off and zero startup `getUserMedia` / `enumerateDevices` calls.
+  - Deterministic perfect negotiation (`polite`/`impolite` from sorted `peerId`s) and trickled ICE over Cloudflare STUN (`stun:stun.cloudflare.com:3478`, no TURN) connect both peers (`P2P: connected`) and open the single ordered `page-transfer` DataChannel (`Channel ready`).
+  - Clicking **Unmute / Enable mic** requests mono audio with `echoCancellation`, `noiseSuppression`, and `autoGainControl`, configures mono Opus target bitrate (`32 kbps`, within 24–40 kbps), delivers remote audio track to the peer, and persists mute choice across reconnects (never auto-unmutes).
+  - Sending the ~1.54 MB synthetic PNG over the DataChannel in 16 KiB chunks with `bufferedAmount` backpressure: first attempt with a simulated corrupted chunk failed with `Failed (checksum_mismatch)` without decoding or rendering an image; clicking **Retry** completed cleanly, verified exact `byteLength` + SHA-256 + browser image decode BEFORE sending `transfer-ack`, displayed `Delivered` on sender, and rendered exactly 1 verified image on recipient.
+- Privacy and failure-path checks —
+  - Inspected all outgoing WebSocket signaling frames in both local and live deployed E2E runs: zero binary frames, zero `transfer-manifest` messages, zero image bytes, and all frames < 16 KiB.
+  - Audited and hardened `POST /api/rooms/:code/reconnect`: requires 192-bit cryptographic `sessionToken` verified against `ctx.storage` hash in constant time; guessed `peerId`, missing token, and forged tokens all return `403`.
+  - Unit tests verified >2 MiB manifest rejection without buffer allocation, invalid MIME rejection, backpressure pause/resume, duplicate chunk/ack deduplication, and explicit `transfer-abort` buffer cleanup.
+  - Zero Phase 3+ features (no QR pairing, no camera hardware controls, no canvas/Blind Pin, no PDF export, no TURN credentials).
+- Earlier phase regressions — None. All Phase 0 (4/4) and Phase 1 (1/1) Playwright E2E tests and all 37 unit tests pass.
+- Missing evidence or failing test —
+  - **Two-physical-machine acoustic sound & echo check** (`Antigravity-Phases.md` Phase 2 Verification: *"two separate machines for actual sound and feedback checks"*).
+  - **30-second manual verification step to mark Phase 2 `PASS`**:
+    1. Open `https://platform-lounge.mnkathir2004.workers.dev/` on **Machine A** (e.g., laptop Chrome) and click **Start study room** → **Copy invite**.
+    2. Open the invite link on **Machine B** (e.g., phone Chrome/Safari or second laptop), enter a nickname, and click **Join room**.
+    3. Wait for `P2P: connected` and `Channel ready`, then tap **Unmute / Enable mic** on both devices and speak a short test phrase (verify clear voice without runaway echo/feedback; tap **Enable speaker audio** if prompted by autoplay policy).
+    4. Mute one device, verify it stays muted, and click **Send 1.5 MB synthetic test image** to confirm `Delivered` receipt and clean image rendering on the second device.
+    5. Record the two physical devices/OS/browsers and result in this section and update Phase 2 Status to `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `a8dd943` to return cleanly to `ab40a57` (Phase 1 `PASS`).
+  - **Next selectable step**: Complete the 30-second two-physical-machine acoustic sound check above to mark Phase 2 `PASS`. Do **not** start Phase 3 until Phase 2 is `PASS` in this log.
