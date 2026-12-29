@@ -229,6 +229,7 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     await expect(studentPage.getByTestId('connection-status')).toHaveText('Connected');
 
     await studentPage.getByTestId('live-copy-invite').click();
+    await expect(studentPage.getByTestId('copy-feedback')).toBeVisible();
     const inviteUrl =
       (
         await studentPage.evaluate(

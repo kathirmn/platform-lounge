@@ -7,7 +7,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [x] Phase 0 — Open a room from a shared link (`PASS`)
 - [x] Phase 1 — Introduce peers over WebSockets (`PASS`)
 - [x] Phase 2 — Make voice and page delivery reliable (`PASS` — automated local & live deployed checks passed; physical two-machine acoustic check deferred to Phase 3 phone check after mobile permission handling fix)
-- [ ] Phase 3 — Pair the phone as a private accessory (`3A–3B PENDING` — all local & live deployed automated checks pass; awaiting real-phone hardware torch/zoom/orientation check; 3C–3D not started)
+- [ ] Phase 3 — Pair the phone as a private accessory (`PENDING` — 3A–3D local & live deployed automated checks pass; awaiting single combined physical phone + laptop check)
 - [ ] Phase 4 — Turn the phone into a drawing pad
 - [ ] Phase 5 — Connect four people and recover failures
 - [ ] Phase 6 — Scan a set of pages and pilot the app
@@ -188,4 +188,50 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
     6. Record the real-phone device/OS/browser results in this section and mark Phase 3A–3B `PASS`.
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `120208c` to return cleanly to `397186c` (Phase 2).
-  - **Next selectable step**: Complete the real-phone hardware check above to mark Phase 3A–3B `PASS`. Do **not** start Phase 3C until ready.
+  - **Next selectable step**: Phase 3C–3D — Phone-side capture ladder, EXIF stripping, Ink Boost, and single-phone import.
+
+### Phase 3C–3D • Phone capture ladder, EXIF strip, Ink Boost & single-phone import
+
+- Status — PENDING (Automated local & live deployed 3-context + single-phone browser verification: **PASS**; combined physical phone + laptop real-hardware check: **PENDING**)
+- Revision and files — Commit `bf5325a` (pushed to `origin/main` and promoted to `https://platform-lounge.mnkathir2004.workers.dev/`, confirmed via `/api/health` returning `{"ok":true,"phase":"3C-3D","buildId":"phase3cd-20261229-01"}`):
+  - Worker health: `apps/worker/src/buildInfo.ts`
+  - Protocol & Companion RTC: `packages/protocol/src/companion.ts`, `packages/protocol/src/index.ts`, `packages/rtc/src/companionConnection.ts`, `packages/rtc/src/companionConnection.test.ts`
+  - Camera capture ladder & safe image pipeline: `packages/camera/src/capture.ts`, `packages/camera/src/capture.test.ts`, `packages/camera/src/imagePipeline.ts`, `packages/camera/src/imagePipeline.test.ts`, `packages/camera/src/index.ts`
+  - Web Private Draft Review, Single-Phone Capture & Phone Import: `apps/web/src/room/PrivateDraftReview.tsx`, `apps/web/src/room/SinglePhoneCaptureModal.tsx`, `apps/web/src/companion/CompanionView.tsx`, `apps/web/src/room/OwnerCompanionPanel.tsx`, `apps/web/src/room/RoomMediaPanel.tsx`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`
+  - E2E & docs: `tests/e2e/phase3cd.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes —
+  - `npm run build` (`protocol` + `camera` + `rtc` + `transfer` + `web` production bundle) → exit `0`
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: 12 test files, 55/55 tests passed) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`) → exit `0`
+  - `npm run test:e2e` (local `wrangler dev`: 9/9 tests passed — Phase 0, Phase 1, Phase 2, Phase 3A–3B, Phase 3C–3D) → exit `0`
+  - `curl -sS https://platform-lounge.mnkathir2004.workers.dev/api/health` → exit `0` (`{"ok":true,"phase":"3C-3D","buildId":"phase3cd-20261229-01"}`)
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase3cd.spec.ts` (live deployed Cloudflare Workers + DO + STUN: 2/2 passed in 9.2s) → exit `0`
+  - Live browser visual inspection (`browser` subagent on `https://platform-lounge.mnkathir2004.workers.dev/`, 1280×800 desktop + 390×844 mobile) → completed with 0 console errors, 0 startup permission prompts, 0 horizontal overflow on 390px mobile, clean layout for `Use this phone`, `Choose photo`, `Send 1.5 MB synthetic test image`, and `Pair phone camera`.
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (3 isolated browser contexts for Owner/Phone/Classmate + 2 isolated contexts for Single-Phone/Classmate) against both local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/` + `stun:stun.cloudflare.com:3478`).
+  - Live visual inspection: host-verified `https://platform-lounge.mnkathir2004.workers.dev` at 1280×800 desktop and 390×844 mobile viewports (evidence screenshot: `browser_evidence/e2ba06777949d53a03ee27be312f6abd/final_step_10.png`).
+  - Combined physical phone + laptop check: **not yet run** (fake browser camera streams cannot test physical rear-camera torch LED, hardware zoom optics, real faint pencil handwriting with Ink Boost, or physical acoustic echo).
+- Expected outcome and observed result —
+  - **Phone capture ladder**: tries `ImageCapture.takePhoto()`, falls back to `ImageCapture.grabFrame()` (closing `ImageBitmap` in `finally`), and falls back to local `<video>` canvas at `videoWidth × videoHeight`.
+  - **Private draft boundary**: remote shutter and paired-phone gallery import transfer sanitized, EXIF-stripped derivatives ONLY to the owner over the dedicated ordered `companion-transfer` DataChannel (`PageTransferSession`). Classmate receives 0 images until the owner explicitly clicks **Share page with room**.
+  - **Private Draft Review**: owner can crop (presets), rotate 90°, toggle **Ink Boost** + **Compare original**, inspect `EXIF stripped` output size (~0.5 MB target, <2 MiB hard ceiling), discard, or **Share page with room** (publishing over Phase 2 student DataChannel with `Delivered` receipt).
+  - **Single-phone / no-laptop workflow**: **Use this phone** opens video-only rear camera directly in-room (keeping mic muted), snaps via capture ladder, stops camera tracks immediately, and opens Private Draft Review; **Choose photo** validates/strips EXIF and opens Private Draft Review before sharing.
+- Privacy and failure-path checks —
+  - Inspected all outgoing WebSocket frames across Owner, Paired Phone, and Classmate in both local and live E2E runs: zero binary frames, zero `transfer-manifest` messages, zero image bytes, and all frames < 16 KiB.
+  - Unit tests verified JPEG APP1 EXIF/GPS marker detection, raw MIME/magic/size (>20 MB) rejection, excessive decoded dimension/pixel (>8192 / >25 MP) rejection, Ink Boost contrast enhancement without mutating the original buffer, `DraftMemoryManager` Object URL revocation, and `CompanionPeerConnection` forbidding audio tracks.
+  - Revoking the paired phone aborts any in-flight draft transfer, stops camera tracks, and clears companion drafts from the owner's memory.
+  - Zero Phase 4+ features (no shared canvas/ink, no phone sketch pad, no Blind Pin, no local PDF export, no 4-peer mesh, no TURN credentials).
+- Earlier phase regressions — None. All Phase 0 (4/4), Phase 1 (1/1), Phase 2 (1/1), and Phase 3A–3B (1/1) Playwright E2E tests and all 55 Vitest unit tests pass.
+- Missing evidence or failing test —
+  - **Single combined physical phone + laptop check to mark Phase 3 `PASS`**:
+    1. On your **laptop** (Chrome), open `https://platform-lounge.mnkathir2004.workers.dev/`, start a room, and invite a second device (or second browser) as Classmate.
+    2. Click **Pair phone camera** on the laptop and scan the QR code on your **real phone** (Android Chrome or iPhone Safari — not inside WhatsApp WebView). Approve camera consent and confirm zero audio prompt on the phone.
+    3. Aim your phone at a **real faint handwritten equation** on paper: test **Torch** (if supported), **Zoom** slider, **Rotate**, and click **Shutter** → confirm Private Draft Review opens on the laptop while Classmate sees nothing yet → toggle **Ink Boost** vs **Compare original** to confirm faint pencil strokes read clearly → click **Share page with room** and confirm Classmate receives it (`Delivered`).
+    4. Tap **Import gallery / screenshot** on the paired phone to import a real screenshot/photo, confirm private draft arrives on laptop, then share or discard; tap **Unpair / Revoke** and confirm camera stops immediately.
+    5. Test **Use this phone** and **Choose photo** directly on a phone joined to the room (no laptop pairing), plus unmute voice on two physical devices to confirm clear voice without runaway echo.
+    6. Record the real-device details and results in this section and mark Phase 3 `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `bf5325a` to return cleanly to `8c1f6bc` (Phase 3A–3B).
+  - **Next selectable step**: Complete the combined physical phone + laptop check above to mark Phase 3 `PASS`. Do **not** start Phase 4 until Phase 3 is `PASS` in this log.
