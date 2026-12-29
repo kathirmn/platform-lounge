@@ -1,4 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  INK_PROTOCOL_VERSION,
+  InkPageStore,
+  parseInkMessage,
+  validateAndStampCompanionStroke,
+  type CompanionPointerMessage,
+  type CompanionStrokeCommitMessage,
+  type CompanionStrokeUndoMessage,
+  type InkStroke,
+  type RemotePointerState,
+  type SharedPageMeta,
+} from '@platform-lounge/ink';
 import type { PeerInfo, ServerSignalingMessage } from '@platform-lounge/protocol';
 import {
   StudyPeerConnection,
@@ -12,6 +24,8 @@ import {
   type ReceivedPage,
 } from '@platform-lounge/transfer';
 import type { ConnectionState, SignalingClient } from '../signaling/client';
+
+const POINTER_TTL_MS = 1800;
 
 export interface RecipientDeliveryState {
   readonly peerId: string;
@@ -42,8 +56,18 @@ export interface ReceivedPageView {
   readonly receivedAt: string;
 }
 
+export interface ActiveSharedPageView {
+  readonly meta: SharedPageMeta;
+  readonly objectUrl: string;
+  readonly bytes: Uint8Array;
+  readonly mimeType: AllowedImageMimeType;
+  readonly label: string;
+}
+
 export interface UseStudyRoomRtcOptions {
+  readonly roomCode: string | null;
   readonly activePeerId: string | null;
+  readonly localNickname: string;
   readonly peers: readonly PeerInfo[];
   readonly signalingConnectionState: ConnectionState;
   readonly clientRef: React.MutableRefObject<SignalingClient | null>;
@@ -59,8 +83,45 @@ function makeShortId(prefix: string): string {
   return `${prefix}_${hex}`;
 }
 
+async function decodeImageDimensions(blob: Blob): Promise<{ width: number; height: number }> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const width = bitmap.width;
+      const height = bitmap.height;
+      bitmap.close();
+      if (width > 0 && height > 0) {
+        return { width, height };
+      }
+    } catch {
+      // Fallback to Image element decode.
+    }
+  }
+  return new Promise((resolve) => {
+    if (typeof Image === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      resolve({ width: 1200, height: 800 });
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || 1200;
+      const h = img.naturalHeight || 800;
+      URL.revokeObjectURL(url);
+      resolve({ width: w, height: h });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve({ width: 1200, height: 800 });
+    };
+    img.src = url;
+  });
+}
+
 export function useStudyRoomRtc({
+  roomCode,
   activePeerId,
+  localNickname,
   peers,
   signalingConnectionState,
   clientRef,
@@ -79,13 +140,39 @@ export function useStudyRoomRtc({
   const [receivedPages, setReceivedPages] = useState<readonly ReceivedPageView[]>([]);
   const [transferError, setTransferError] = useState<string | null>(null);
 
+  // Phase 4A shared page + ink state
+  const [activeSharedPage, setActiveSharedPage] = useState<ActiveSharedPageView | null>(null);
+  const [inkStrokes, setInkStrokes] = useState<readonly InkStroke[]>([]);
+  const [remotePointers, setRemotePointers] = useState<readonly RemotePointerState[]>([]);
+
   const peersMapRef = useRef<Map<string, PeerInfo>>(new Map());
   const connectionsRef = useRef<Map<string, StudyPeerConnection>>(new Map());
   const transfersRef = useRef<Map<string, PageTransferSession>>(new Map());
+  const inkChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
+  const pointerChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
+  const inkStoreRef = useRef<InkPageStore>(new InkPageStore());
+  const pageRevisionRef = useRef<number>(0);
+  const activeSharedPageRef = useRef<ActiveSharedPageView | null>(null);
+  const receivedPageCacheRef = useRef<
+    Map<
+      string,
+      {
+        bytes: Uint8Array;
+        mimeType: AllowedImageMimeType;
+        objectUrl: string;
+        width: number;
+        height: number;
+        label: string;
+      }
+    >
+  >(new Map());
+  const pendingPageActiveRef = useRef<Map<string, SharedPageMeta>>(new Map());
   const localAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const isMutedRef = useRef(true);
   const objectUrlsRef = useRef<string[]>([]);
   const prevSigStateRef = useRef<ConnectionState>(signalingConnectionState);
+
+  const roomEpoch = roomCode ?? 'room';
 
   useEffect(() => {
     const nextMap = new Map<string, PeerInfo>();
@@ -95,56 +182,281 @@ export function useStudyRoomRtc({
     peersMapRef.current = nextMap;
   }, [peers]);
 
-  const attachTransferSession = useCallback((remotePeerId: string, channel: RTCDataChannel) => {
-    transfersRef.current.get(remotePeerId)?.destroy();
-
-    const syncOpen = () => {
-      setChannelOpenByPeer((prev) => ({
-        ...prev,
-        [remotePeerId]: channel.readyState === 'open',
-      }));
-    };
-
-    const session = new PageTransferSession({
-      channel,
-      onPageReceived: (page: ReceivedPage) => {
-        const copy = new Uint8Array(page.bytes.byteLength);
-        copy.set(page.bytes);
-        const blob = new Blob([copy.buffer], { type: page.mimeType });
-        const objectUrl = URL.createObjectURL(blob);
-        objectUrlsRef.current.push(objectUrl);
-
-        const fromNickname = peersMapRef.current.get(remotePeerId)?.nickname ?? 'Classmate';
-        setReceivedPages((prev) => {
-          if (prev.some((existing) => existing.pageId === page.pageId)) {
-            URL.revokeObjectURL(objectUrl);
-            return prev;
-          }
-          return [
-            {
-              pageId: page.pageId,
-              transferId: page.transferId,
-              fromPeerId: remotePeerId,
-              fromNickname,
-              mimeType: page.mimeType,
-              byteLength: page.bytes.byteLength,
-              objectUrl,
-              receivedAt: new Date().toLocaleTimeString(),
-            },
-            ...prev,
-          ];
-        });
-      },
-      onReceiveError: (_transferId, reason) => {
-        setTransferError(`Incoming page rejected (${reason}). Sender can retry.`);
-      },
-    });
-
-    transfersRef.current.set(remotePeerId, session);
-    channel.addEventListener('open', syncOpen);
-    channel.addEventListener('close', syncOpen);
-    syncOpen();
+  const syncInkStateFromStore = useCallback(() => {
+    setInkStrokes(inkStoreRef.current.getStrokes());
+    setRemotePointers(inkStoreRef.current.getRemotePointers());
   }, []);
+
+  const activateSharedPage = useCallback(
+    (next: ActiveSharedPageView) => {
+      activeSharedPageRef.current = next;
+      inkStoreRef.current.setActivePage(next.meta);
+      setActiveSharedPage(next);
+      syncInkStateFromStore();
+    },
+    [syncInkStateFromStore]
+  );
+
+  // Prune expired remote pointers while any are visible.
+  useEffect(() => {
+    if (remotePointers.length === 0) {
+      return;
+    }
+    const id = setInterval(() => {
+      if (inkStoreRef.current.pruneExpiredPointers(Date.now(), POINTER_TTL_MS)) {
+        setRemotePointers(inkStoreRef.current.getRemotePointers());
+      }
+    }, 400);
+    return () => clearInterval(id);
+  }, [remotePointers.length]);
+
+  const broadcastOnInkChannels = useCallback((payload: unknown) => {
+    const raw = JSON.stringify(payload);
+    for (const channel of inkChannelsRef.current.values()) {
+      if (channel.readyState === 'open') {
+        try {
+          channel.send(raw);
+        } catch {
+          // Ignore transient send errors on closing channel.
+        }
+      }
+    }
+  }, []);
+
+  const broadcastOnPointerChannels = useCallback((payload: unknown) => {
+    const raw = JSON.stringify(payload);
+    for (const channel of pointerChannelsRef.current.values()) {
+      if (channel.readyState === 'open') {
+        try {
+          channel.send(raw);
+        } catch {
+          // Unreliable ephemeral channel: safe to drop.
+        }
+      }
+    }
+  }, []);
+
+  const attachInkChannel = useCallback(
+    (remotePeerId: string, channel: RTCDataChannel) => {
+      inkChannelsRef.current.set(remotePeerId, channel);
+
+      const syncActivePageOnOpen = () => {
+        if (channel.readyState !== 'open') {
+          return;
+        }
+        const current = activeSharedPageRef.current;
+        if (current) {
+          channel.send(
+            JSON.stringify({
+              v: INK_PROTOCOL_VERSION,
+              type: 'page-active',
+              roomEpoch: current.meta.roomEpoch,
+              pageId: current.meta.pageId,
+              pageRevision: current.meta.pageRevision,
+              width: current.meta.width,
+              height: current.meta.height,
+              orientation: current.meta.orientation,
+            })
+          );
+          for (const stroke of inkStoreRef.current.getStrokes()) {
+            channel.send(
+              JSON.stringify({
+                v: INK_PROTOCOL_VERSION,
+                type: 'stroke-commit',
+                roomEpoch: current.meta.roomEpoch,
+                pageId: current.meta.pageId,
+                pageRevision: current.meta.pageRevision,
+                stroke,
+              })
+            );
+          }
+        }
+      };
+
+      const onMessage = (event: MessageEvent<unknown>) => {
+        if (typeof event.data !== 'string') {
+          return;
+        }
+        const msg = parseInkMessage(event.data);
+        if (!msg) {
+          return;
+        }
+
+        if (msg.type === 'page-active') {
+          const meta: SharedPageMeta = {
+            roomEpoch: msg.roomEpoch,
+            pageId: msg.pageId,
+            pageRevision: msg.pageRevision,
+            width: msg.width,
+            height: msg.height,
+            orientation: msg.orientation,
+          };
+          pendingPageActiveRef.current.set(meta.pageId, meta);
+          pageRevisionRef.current = Math.max(pageRevisionRef.current, meta.pageRevision);
+          const cached = receivedPageCacheRef.current.get(meta.pageId);
+          if (cached) {
+            const currentMeta = activeSharedPageRef.current?.meta;
+            const samePage =
+              currentMeta &&
+              currentMeta.pageId === meta.pageId &&
+              currentMeta.pageRevision === meta.pageRevision;
+            if (!samePage) {
+              activateSharedPage({
+                meta,
+                objectUrl: cached.objectUrl,
+                bytes: cached.bytes,
+                mimeType: cached.mimeType,
+                label: cached.label,
+              });
+            }
+          }
+          return;
+        }
+
+        if (msg.type === 'stroke-commit') {
+          // Stamp remotePeerId so a peer cannot spoof another student's authorPeerId.
+          const stampedMsg = {
+            ...msg,
+            stroke: {
+              ...msg.stroke,
+              authorPeerId: remotePeerId,
+            },
+          };
+          if (inkStoreRef.current.applyStrokeCommit(stampedMsg)) {
+            syncInkStateFromStore();
+          }
+          return;
+        }
+
+        if (msg.type === 'stroke-undo') {
+          if (inkStoreRef.current.applyStrokeUndo({ ...msg, authorPeerId: remotePeerId })) {
+            syncInkStateFromStore();
+          }
+        }
+      };
+
+      channel.addEventListener('open', syncActivePageOnOpen);
+      channel.addEventListener('message', onMessage);
+      syncActivePageOnOpen();
+    },
+    [activateSharedPage, syncInkStateFromStore]
+  );
+
+  const attachPointerChannel = useCallback(
+    (remotePeerId: string, channel: RTCDataChannel) => {
+      pointerChannelsRef.current.set(remotePeerId, channel);
+      const onMessage = (event: MessageEvent<unknown>) => {
+        if (typeof event.data !== 'string') {
+          return;
+        }
+        const msg = parseInkMessage(event.data);
+        if (!msg) {
+          return;
+        }
+        if (msg.type === 'pointer-move') {
+          const nickname = peersMapRef.current.get(remotePeerId)?.nickname ?? msg.nickname;
+          if (
+            inkStoreRef.current.applyPointerMove({
+              ...msg,
+              peerId: remotePeerId,
+              nickname,
+            })
+          ) {
+            setRemotePointers(inkStoreRef.current.getRemotePointers());
+          }
+        } else if (msg.type === 'pointer-clear') {
+          if (inkStoreRef.current.applyPointerClear({ ...msg, peerId: remotePeerId })) {
+            setRemotePointers(inkStoreRef.current.getRemotePointers());
+          }
+        }
+      };
+      channel.addEventListener('message', onMessage);
+    },
+    []
+  );
+
+  const attachTransferSession = useCallback(
+    (remotePeerId: string, channel: RTCDataChannel) => {
+      transfersRef.current.get(remotePeerId)?.destroy();
+
+      const syncOpen = () => {
+        setChannelOpenByPeer((prev) => ({
+          ...prev,
+          [remotePeerId]: channel.readyState === 'open',
+        }));
+      };
+
+      const session = new PageTransferSession({
+        channel,
+        onPageReceived: (page: ReceivedPage) => {
+          const copy = new Uint8Array(page.bytes.byteLength);
+          copy.set(page.bytes);
+          const blob = new Blob([copy.buffer], { type: page.mimeType });
+          const objectUrl = URL.createObjectURL(blob);
+          objectUrlsRef.current.push(objectUrl);
+
+          const fromNickname = peersMapRef.current.get(remotePeerId)?.nickname ?? 'Classmate';
+          setReceivedPages((prev) => {
+            if (prev.some((existing) => existing.pageId === page.pageId)) {
+              URL.revokeObjectURL(objectUrl);
+              return prev;
+            }
+            return [
+              {
+                pageId: page.pageId,
+                transferId: page.transferId,
+                fromPeerId: remotePeerId,
+                fromNickname,
+                mimeType: page.mimeType,
+                byteLength: page.bytes.byteLength,
+                objectUrl,
+                receivedAt: new Date().toLocaleTimeString(),
+              },
+              ...prev,
+            ];
+          });
+
+          void decodeImageDimensions(blob).then(({ width, height }) => {
+            receivedPageCacheRef.current.set(page.pageId, {
+              bytes: copy,
+              mimeType: page.mimeType,
+              objectUrl,
+              width,
+              height,
+              label: `Shared page from ${fromNickname}`,
+            });
+
+            const pendingMeta = pendingPageActiveRef.current.get(page.pageId);
+            const meta: SharedPageMeta = pendingMeta ?? {
+              roomEpoch,
+              pageId: page.pageId,
+              pageRevision: Math.max(1, pageRevisionRef.current + 1),
+              width,
+              height,
+              orientation: 0,
+            };
+            pageRevisionRef.current = Math.max(pageRevisionRef.current, meta.pageRevision);
+            activateSharedPage({
+              meta,
+              objectUrl,
+              bytes: copy,
+              mimeType: page.mimeType,
+              label: `Shared page from ${fromNickname}`,
+            });
+          });
+        },
+        onReceiveError: (_transferId, reason) => {
+          setTransferError(`Incoming page rejected (${reason}). Sender can retry.`);
+        },
+      });
+
+      transfersRef.current.set(remotePeerId, session);
+      channel.addEventListener('open', syncOpen);
+      channel.addEventListener('close', syncOpen);
+      syncOpen();
+    },
+    [activateSharedPage, roomEpoch]
+  );
 
   const ensurePeerConnection = useCallback(
     (remotePeerId: string): StudyPeerConnection | null => {
@@ -179,6 +491,12 @@ export function useStudyRoomRtc({
           onDataChannel: (peerId, channel) => {
             attachTransferSession(peerId, channel);
           },
+          onInkChannel: (peerId, channel) => {
+            attachInkChannel(peerId, channel);
+          },
+          onPointerChannel: (peerId, channel) => {
+            attachPointerChannel(peerId, channel);
+          },
         },
       });
 
@@ -191,7 +509,7 @@ export function useStudyRoomRtc({
 
       return pc;
     },
-    [activePeerId, attachTransferSession, clientRef]
+    [activePeerId, attachInkChannel, attachPointerChannel, attachTransferSession, clientRef]
   );
 
   // Sync peer connections with active roster (Phase 2: 2-student scope, 1 PC per remote peer).
@@ -201,6 +519,13 @@ export function useStudyRoomRtc({
         session.destroy();
       }
       transfersRef.current.clear();
+      inkChannelsRef.current.clear();
+      pointerChannelsRef.current.clear();
+      receivedPageCacheRef.current.clear();
+      pendingPageActiveRef.current.clear();
+      inkStoreRef.current.clear();
+      activeSharedPageRef.current = null;
+      pageRevisionRef.current = 0;
 
       for (const pc of connectionsRef.current.values()) {
         pc.close();
@@ -228,6 +553,9 @@ export function useStudyRoomRtc({
       setOutboundTransfers([]);
       setReceivedPages([]);
       setTransferError(null);
+      setActiveSharedPage(null);
+      setInkStrokes([]);
+      setRemotePointers([]);
       return;
     }
 
@@ -240,6 +568,8 @@ export function useStudyRoomRtc({
       if (!remoteIds.has(peerId)) {
         transfersRef.current.get(peerId)?.destroy();
         transfersRef.current.delete(peerId);
+        inkChannelsRef.current.delete(peerId);
+        pointerChannelsRef.current.delete(peerId);
         pc.close();
         connectionsRef.current.delete(peerId);
         setPeerStates((prev) => {
@@ -505,7 +835,7 @@ export function useStudyRoomRtc({
         return;
       }
       if (bytes.byteLength === 0 || bytes.byteLength > MAX_PAGE_BYTES) {
-        setTransferError('Image exceeds the 2 MiB Phase 2 pilot limit.');
+        setTransferError('Image exceeds the 2 MiB pilot limit.');
         return;
       }
 
@@ -519,6 +849,46 @@ export function useStudyRoomRtc({
       }
 
       const pageId = makeShortId('page');
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy.buffer], { type: mimeType });
+      const objectUrl = URL.createObjectURL(blob);
+      objectUrlsRef.current.push(objectUrl);
+
+      const { width, height } = await decodeImageDimensions(blob);
+      const nextRevision = pageRevisionRef.current + 1;
+      pageRevisionRef.current = nextRevision;
+
+      const meta: SharedPageMeta = {
+        roomEpoch,
+        pageId,
+        pageRevision: nextRevision,
+        width,
+        height,
+        orientation: 0,
+      };
+
+      // Activate locally immediately so live shared ink starts right away.
+      activateSharedPage({
+        meta,
+        objectUrl,
+        bytes: copy,
+        mimeType,
+        label,
+      });
+
+      // Notify classmates of the new page revision on the durable ink channel.
+      broadcastOnInkChannels({
+        v: INK_PROTOCOL_VERSION,
+        type: 'page-active',
+        roomEpoch: meta.roomEpoch,
+        pageId: meta.pageId,
+        pageRevision: meta.pageRevision,
+        width: meta.width,
+        height: meta.height,
+        orientation: meta.orientation,
+      });
+
       const initialRecipients: Record<string, RecipientDeliveryState> = {};
       for (const peerId of openPeerIds) {
         initialRecipients[peerId] = {
@@ -547,7 +917,189 @@ export function useStudyRoomRtc({
         )
       );
     },
-    [channelOpenByPeer, sendToRecipient]
+    [activateSharedPage, broadcastOnInkChannels, channelOpenByPeer, roomEpoch, sendToRecipient]
+  );
+
+  const commitLocalStroke = useCallback(
+    (stroke: InkStroke) => {
+      const current = activeSharedPageRef.current;
+      if (!current || !activePeerId) {
+        return;
+      }
+      const stamped: InkStroke = {
+        ...stroke,
+        authorPeerId: activePeerId,
+      };
+      const msg = {
+        v: INK_PROTOCOL_VERSION,
+        type: 'stroke-commit' as const,
+        roomEpoch: current.meta.roomEpoch,
+        pageId: current.meta.pageId,
+        pageRevision: current.meta.pageRevision,
+        stroke: stamped,
+      };
+      if (inkStoreRef.current.applyStrokeCommit(msg)) {
+        syncInkStateFromStore();
+        broadcastOnInkChannels(msg);
+      }
+    },
+    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
+  );
+
+  const undoLocalStroke = useCallback(
+    (strokeId?: string) => {
+      const current = activeSharedPageRef.current;
+      if (!current || !activePeerId) {
+        return;
+      }
+      const targetId =
+        strokeId ?? inkStoreRef.current.findLatestStrokeIdByAuthor(activePeerId);
+      if (!targetId) {
+        return;
+      }
+      const msg = {
+        v: INK_PROTOCOL_VERSION,
+        type: 'stroke-undo' as const,
+        roomEpoch: current.meta.roomEpoch,
+        pageId: current.meta.pageId,
+        pageRevision: current.meta.pageRevision,
+        strokeId: targetId,
+        authorPeerId: activePeerId,
+      };
+      if (inkStoreRef.current.applyStrokeUndo(msg)) {
+        syncInkStateFromStore();
+        broadcastOnInkChannels(msg);
+      }
+    },
+    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
+  );
+
+  const sendLocalPointer = useCallback(
+    (x: number, y: number) => {
+      const current = activeSharedPageRef.current;
+      if (!current || !activePeerId) {
+        return;
+      }
+      broadcastOnPointerChannels({
+        v: INK_PROTOCOL_VERSION,
+        type: 'pointer-move',
+        roomEpoch: current.meta.roomEpoch,
+        pageId: current.meta.pageId,
+        pageRevision: current.meta.pageRevision,
+        peerId: activePeerId,
+        nickname: localNickname,
+        x,
+        y,
+        color: '#ef4444',
+        ts: Date.now(),
+      });
+    },
+    [activePeerId, broadcastOnPointerChannels, localNickname]
+  );
+
+  const clearLocalPointer = useCallback(() => {
+    const current = activeSharedPageRef.current;
+    if (!current || !activePeerId) {
+      return;
+    }
+    broadcastOnPointerChannels({
+      v: INK_PROTOCOL_VERSION,
+      type: 'pointer-clear',
+      roomEpoch: current.meta.roomEpoch,
+      pageId: current.meta.pageId,
+      pageRevision: current.meta.pageRevision,
+      peerId: activePeerId,
+    });
+  }, [activePeerId, broadcastOnPointerChannels]);
+
+  const relayCompanionStroke = useCallback(
+    (msg: CompanionStrokeCommitMessage, expectedPairGen: number): boolean => {
+      const current = activeSharedPageRef.current;
+      if (!current || !activePeerId) {
+        return false;
+      }
+      const stamped = validateAndStampCompanionStroke(
+        msg,
+        expectedPairGen,
+        activePeerId,
+        current.meta
+      );
+      if (!stamped) {
+        return false;
+      }
+      if (inkStoreRef.current.applyStrokeCommit(stamped)) {
+        syncInkStateFromStore();
+        broadcastOnInkChannels(stamped);
+        return true;
+      }
+      return false;
+    },
+    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
+  );
+
+  const relayCompanionUndo = useCallback(
+    (msg: CompanionStrokeUndoMessage, expectedPairGen: number): boolean => {
+      const current = activeSharedPageRef.current;
+      if (!current || !activePeerId) {
+        return false;
+      }
+      if (
+        msg.pairGen !== expectedPairGen ||
+        msg.roomEpoch !== current.meta.roomEpoch ||
+        msg.pageId !== current.meta.pageId ||
+        msg.pageRevision !== current.meta.pageRevision
+      ) {
+        return false;
+      }
+      const undoMsg = {
+        v: INK_PROTOCOL_VERSION,
+        type: 'stroke-undo' as const,
+        roomEpoch: current.meta.roomEpoch,
+        pageId: current.meta.pageId,
+        pageRevision: current.meta.pageRevision,
+        strokeId: msg.strokeId,
+        authorPeerId: activePeerId,
+      };
+      if (inkStoreRef.current.applyStrokeUndo(undoMsg)) {
+        syncInkStateFromStore();
+        broadcastOnInkChannels(undoMsg);
+        return true;
+      }
+      return false;
+    },
+    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
+  );
+
+  const relayCompanionPointer = useCallback(
+    (msg: CompanionPointerMessage, expectedPairGen: number): boolean => {
+      const current = activeSharedPageRef.current;
+      if (!current || !activePeerId) {
+        return false;
+      }
+      if (
+        msg.pairGen !== expectedPairGen ||
+        msg.roomEpoch !== current.meta.roomEpoch ||
+        msg.pageId !== current.meta.pageId ||
+        msg.pageRevision !== current.meta.pageRevision
+      ) {
+        return false;
+      }
+      broadcastOnPointerChannels({
+        v: INK_PROTOCOL_VERSION,
+        type: 'pointer-move',
+        roomEpoch: current.meta.roomEpoch,
+        pageId: current.meta.pageId,
+        pageRevision: current.meta.pageRevision,
+        peerId: activePeerId,
+        nickname: localNickname,
+        x: msg.x,
+        y: msg.y,
+        color: msg.color,
+        ts: Date.now(),
+      });
+      return true;
+    },
+    [activePeerId, broadcastOnPointerChannels, localNickname]
   );
 
   const retryTransfer = useCallback(
@@ -597,9 +1149,19 @@ export function useStudyRoomRtc({
     outboundTransfers,
     receivedPages,
     transferError,
+    activeSharedPage,
+    inkStrokes,
+    remotePointers,
     handleIncomingSignal,
     toggleMic,
     sendPage,
     retryTransfer,
+    commitLocalStroke,
+    undoLocalStroke,
+    sendLocalPointer,
+    clearLocalPointer,
+    relayCompanionStroke,
+    relayCompanionUndo,
+    relayCompanionPointer,
   };
 }

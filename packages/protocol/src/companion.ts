@@ -12,6 +12,7 @@ export const COMPANION_TRANSFER_CHANNEL_LABEL = 'companion-transfer';
 export const SEEN_REQ_IDS_LIMIT = 200;
 
 export type CameraRotationDegrees = 0 | 90 | 180 | 270;
+export type CompanionMode = 'camera' | 'sketch';
 export type CompanionCommandStatus = 'applied' | 'unsupported' | 'unconfirmed' | 'failed';
 
 export interface ZoomRange {
@@ -32,6 +33,7 @@ export interface CameraSettingsSnapshot {
   readonly zoom?: number;
   readonly rotation: CameraRotationDegrees;
   readonly paused: boolean;
+  readonly mode?: CompanionMode;
 }
 
 export interface CompanionFrameStub {
@@ -105,6 +107,14 @@ export type CompanionCommandMessage =
       readonly reqId: string;
       readonly pairGen: number;
       readonly action: 'shutter';
+    }
+  | {
+      readonly v: typeof PROTOCOL_VERSION;
+      readonly type: 'command';
+      readonly reqId: string;
+      readonly pairGen: number;
+      readonly action: 'setMode';
+      readonly mode: CompanionMode;
     };
 
 export interface CompanionCommandResultMessage {
@@ -237,6 +247,7 @@ const ALLOWED_COMMAND_KEYS: Record<CompanionCommandMessage['action'], ReadonlySe
   setZoom: new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'value']),
   setRotation: new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'degrees']),
   shutter: new Set(['v', 'type', 'reqId', 'pairGen', 'action']),
+  setMode: new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'mode']),
 };
 
 /**
@@ -276,7 +287,8 @@ export function parseCompanionCommand(raw: unknown): CompanionCommandParseResult
     action !== 'setTorch' &&
     action !== 'setZoom' &&
     action !== 'setRotation' &&
-    action !== 'shutter'
+    action !== 'shutter' &&
+    action !== 'setMode'
   ) {
     return { ok: false, reason: 'unknown_action', reqId: obj.reqId };
   }
@@ -346,6 +358,22 @@ export function parseCompanionCommand(raw: unknown): CompanionCommandParseResult
           reqId: obj.reqId,
           pairGen: obj.pairGen,
           action: 'shutter',
+        },
+      };
+
+    case 'setMode':
+      if (obj.mode !== 'camera' && obj.mode !== 'sketch') {
+        return { ok: false, reason: 'invalid_mode', reqId: obj.reqId };
+      }
+      return {
+        ok: true,
+        command: {
+          v: PROTOCOL_VERSION,
+          type: 'command',
+          reqId: obj.reqId,
+          pairGen: obj.pairGen,
+          action: 'setMode',
+          mode: obj.mode,
         },
       };
   }

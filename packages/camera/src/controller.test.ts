@@ -243,4 +243,75 @@ describe('packages/camera', () => {
     expect(afterRevoke.status).toBe('failed');
     expect(afterRevoke.reason).toBe('companion_revoked');
   });
+
+  it('forces torch OFF, disables camera track, and blocks shutter/torch when entering Sketch Pad mode', async () => {
+    const mock = createMockCameraTrack({
+      capabilities: { torch: true, zoom: { min: 1, max: 4, step: 0.5 } },
+      initialSettings: { torch: false, zoom: 1 },
+    });
+    const ctrl = new PhoneCameraController({ pairGen: 5, track: mock.track });
+
+    // Turn torch ON in camera mode
+    const torchOn = await ctrl.handleCommand({
+      v: 1,
+      type: 'command',
+      reqId: 'req_sketch_torch_on',
+      pairGen: 5,
+      action: 'setTorch',
+      enabled: true,
+    });
+    expect(torchOn.status).toBe('applied');
+    expect(mock.settings.torch).toBe(true);
+
+    // Switch to Sketch Mode -> torch MUST be forced OFF and track disabled
+    const toSketch = await ctrl.handleCommand({
+      v: 1,
+      type: 'command',
+      reqId: 'req_to_sketch',
+      pairGen: 5,
+      action: 'setMode',
+      mode: 'sketch',
+    });
+    expect(toSketch.status).toBe('applied');
+    expect(toSketch.settings.mode).toBe('sketch');
+    expect(mock.settings.torch).toBe(false);
+    expect(mock.track.enabled).toBe(false);
+    expect(ctrl.getMode()).toBe('sketch');
+
+    // Shutter and torch-on must be rejected while in sketch mode
+    const shutterInSketch = await ctrl.handleCommand({
+      v: 1,
+      type: 'command',
+      reqId: 'req_shutter_sketch',
+      pairGen: 5,
+      action: 'shutter',
+    });
+    expect(shutterInSketch.status).toBe('failed');
+    expect(shutterInSketch.reason).toBe('sketch_mode_active');
+
+    const torchInSketch = await ctrl.handleCommand({
+      v: 1,
+      type: 'command',
+      reqId: 'req_torch_sketch',
+      pairGen: 5,
+      action: 'setTorch',
+      enabled: true,
+    });
+    expect(torchInSketch.status).toBe('failed');
+    expect(torchInSketch.reason).toBe('sketch_mode_active');
+
+    // Switch back to camera mode -> track re-enabled (torch remains OFF)
+    const toCamera = await ctrl.handleCommand({
+      v: 1,
+      type: 'command',
+      reqId: 'req_to_camera',
+      pairGen: 5,
+      action: 'setMode',
+      mode: 'camera',
+    });
+    expect(toCamera.status).toBe('applied');
+    expect(toCamera.settings.mode).toBe('camera');
+    expect(mock.track.enabled).toBe(true);
+    expect(mock.settings.torch).toBe(false);
+  });
 });

@@ -80,6 +80,7 @@ export {
   type CompanionCommandStatus,
   type CompanionControlMessage,
   type CompanionFrameStub,
+  type CompanionMode,
   type CompanionPairResponse,
   type CompanionRedeemResponse,
   type CompanionStateMessage,

@@ -6,13 +6,21 @@ import {
   type CameraTrackLike,
 } from '@platform-lounge/camera';
 import {
+  INK_PROTOCOL_VERSION,
+  parseCompanionSketchMessage,
+  type InkStroke,
+  type SharedPageMeta,
+} from '@platform-lounge/ink';
+import {
   parsePairingUrl,
   scrubInviteFragment,
   type CameraSettingsSnapshot,
+  type CompanionMode,
   type CompanionRedeemResponse,
 } from '@platform-lounge/protocol';
 import { CompanionPeerConnection, type PeerConnectionState } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
+import { StudyCanvas } from '../canvas/StudyCanvas';
 import {
   ApiError,
   SignalingClient,
@@ -39,23 +47,33 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
   const [redeemed, setRedeemed] = useState<CompanionRedeemResponse | null>(null);
   const [rtcState, setRtcState] = useState<PeerConnectionState>('idle');
   const [paused, setPaused] = useState(false);
+  const [mode, setMode] = useState<CompanionMode>('camera');
   const [settings, setSettings] = useState<CameraSettingsSnapshot>({
     rotation: 0,
     paused: false,
+    mode: 'camera',
   });
   const [lastCommandSummary, setLastCommandSummary] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<string | null>(null);
   const [transferReady, setTransferReady] = useState(false);
+  const [sketchPage, setSketchPage] = useState<{ meta: SharedPageMeta; objectUrl: string } | null>(
+    null
+  );
+  const [sketchStrokes, setSketchStrokes] = useState<readonly InkStroke[]>([]);
+  const [videoTrackEnabled, setVideoTrackEnabled] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
   const controllerRef = useRef<PhoneCameraController | null>(null);
   const pcRef = useRef<CompanionPeerConnection | null>(null);
   const clientRef = useRef<SignalingClient | null>(null);
   const controlChannelRef = useRef<RTCDataChannel | null>(null);
   const transferSessionRef = useRef<PageTransferSession | null>(null);
   const activeTransferIdRef = useRef<string | null>(null);
+  const sketchUrlsRef = useRef<Map<string, string>>(new Map());
+  const pendingSketchMetaRef = useRef<SharedPageMeta | null>(null);
   const redeemedOnceRef = useRef(false);
 
   const teardownAll = useCallback(async () => {
@@ -68,6 +86,16 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       transferSessionRef.current = null;
     }
     setTransferReady(false);
+
+    for (const url of sketchUrlsRef.current.values()) {
+      URL.revokeObjectURL(url);
+    }
+    sketchUrlsRef.current.clear();
+    pendingSketchMetaRef.current = null;
+    setSketchPage(null);
+    setSketchStrokes([]);
+    setMode('camera');
+    setVideoTrackEnabled(false);
 
     if (controllerRef.current) {
       await controllerRef.current.revoke();
@@ -83,6 +111,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       }
       streamRef.current = null;
     }
+    videoTrackRef.current = null;
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
@@ -246,6 +275,8 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     }
 
     streamRef.current = stream;
+    videoTrackRef.current = videoTrack;
+    setVideoTrackEnabled(videoTrack.enabled);
     const controller = new PhoneCameraController({
       pairGen: redeemed.pairGen,
       track: videoTrack as unknown as CameraTrackLike,
@@ -278,7 +309,30 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               onTransferChannel: (channel) => {
                 transferSessionRef.current?.destroy();
                 const syncTransferOpen = () => setTransferReady(channel.readyState === 'open');
-                transferSessionRef.current = new PageTransferSession({ channel });
+                transferSessionRef.current = new PageTransferSession({
+                  channel,
+                  onPageReceived: (page) => {
+                    if (!page.pageId.startsWith('sketch_')) {
+                      return;
+                    }
+                    const copy = new Uint8Array(page.bytes.byteLength);
+                    copy.set(page.bytes);
+                    const blob = new Blob([copy.buffer], { type: page.mimeType });
+                    const url = URL.createObjectURL(blob);
+                    const prevUrl = sketchUrlsRef.current.get(page.pageId);
+                    if (prevUrl) {
+                      URL.revokeObjectURL(prevUrl);
+                    }
+                    sketchUrlsRef.current.set(page.pageId, url);
+                    const pendingMeta = pendingSketchMetaRef.current;
+                    if (
+                      pendingMeta &&
+                      page.pageId === `sketch_${pendingMeta.pageId}_r${pendingMeta.pageRevision}`
+                    ) {
+                      setSketchPage({ meta: pendingMeta, objectUrl: url });
+                    }
+                  },
+                });
                 channel.addEventListener('open', syncTransferOpen);
                 channel.addEventListener('close', syncTransferOpen);
                 syncTransferOpen();
@@ -295,7 +349,44 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
                   if (typeof event.data !== 'string' || !controllerRef.current) {
                     return;
                   }
+                  // Handle Phase 4B ink sync from owner laptop.
+                  const sketchMsg = parseCompanionSketchMessage(event.data);
+                  if (sketchMsg && sketchMsg.type === 'companion-ink-sync') {
+                    if (sketchMsg.pairGen !== redeemed.pairGen) {
+                      return;
+                    }
+                    pendingSketchMetaRef.current = sketchMsg.page;
+                    setSketchStrokes(sketchMsg.strokes);
+                    const key = `sketch_${sketchMsg.page.pageId}_r${sketchMsg.page.pageRevision}`;
+                    const cachedUrl = sketchUrlsRef.current.get(key);
+                    if (cachedUrl) {
+                      setSketchPage({ meta: sketchMsg.page, objectUrl: cachedUrl });
+                    }
+                    return;
+                  }
+
                   void controllerRef.current.handleCommand(event.data).then(async (result) => {
+                    // Phase 4B hardware safety: suspend video forwarding BEFORE showing Sketch Pad.
+                    if (result.action === 'setMode' && result.status === 'applied') {
+                      if (result.settings.mode === 'sketch') {
+                        await pcRef.current?.suspendVideoForwarding();
+                        if (videoRef.current) {
+                          videoRef.current.srcObject = null;
+                        }
+                        setVideoTrackEnabled(videoTrack.enabled);
+                        setMode('sketch');
+                      } else {
+                        await pcRef.current?.resumeVideoForwarding(videoTrack);
+                        setVideoTrackEnabled(videoTrack.enabled);
+                        setMode('camera');
+                        requestAnimationFrame(() => {
+                          if (videoRef.current && streamRef.current) {
+                            videoRef.current.srcObject = streamRef.current;
+                          }
+                        });
+                      }
+                    }
+
                     setSettings(result.settings);
                     setLastCommandSummary(
                       `${result.action}: ${result.status}${result.reason ? ` (${result.reason})` : ''}`
@@ -415,6 +506,104 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     setStage('revoked');
   }, [redeemed, teardownAll]);
 
+  const handleExitSketchMode = useCallback(async () => {
+    if (!controllerRef.current) {
+      return;
+    }
+    const stateMsg = await controllerRef.current.setMode('camera');
+    if (videoTrackRef.current) {
+      await pcRef.current?.resumeVideoForwarding(videoTrackRef.current);
+      setVideoTrackEnabled(videoTrackRef.current.enabled);
+    }
+    setMode('camera');
+    setSettings(stateMsg.settings);
+    requestAnimationFrame(() => {
+      if (videoRef.current && streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+      }
+    });
+    if (controlChannelRef.current?.readyState === 'open') {
+      controlChannelRef.current.send(JSON.stringify(stateMsg));
+    }
+  }, []);
+
+  const handleSketchCommitStroke = useCallback(
+    (stroke: InkStroke) => {
+      const channel = controlChannelRef.current;
+      if (!redeemed || !sketchPage || !channel || channel.readyState !== 'open') {
+        return;
+      }
+      const ownerStroke: InkStroke = {
+        ...stroke,
+        authorPeerId: redeemed.ownerPeerId,
+      };
+      setSketchStrokes((prev) => [...prev, ownerStroke]);
+      channel.send(
+        JSON.stringify({
+          v: INK_PROTOCOL_VERSION,
+          type: 'companion-stroke-commit',
+          pairGen: redeemed.pairGen,
+          roomEpoch: sketchPage.meta.roomEpoch,
+          pageId: sketchPage.meta.pageId,
+          pageRevision: sketchPage.meta.pageRevision,
+          stroke: ownerStroke,
+        })
+      );
+    },
+    [redeemed, sketchPage]
+  );
+
+  const handleSketchUndo = useCallback(
+    (strokeId?: string) => {
+      const channel = controlChannelRef.current;
+      if (!redeemed || !sketchPage || !channel || channel.readyState !== 'open') {
+        return;
+      }
+      const targetId =
+        strokeId ??
+        [...sketchStrokes].reverse().find((s) => s.authorPeerId === redeemed.ownerPeerId)?.strokeId;
+      if (!targetId) {
+        return;
+      }
+      setSketchStrokes((prev) => prev.filter((s) => s.strokeId !== targetId));
+      channel.send(
+        JSON.stringify({
+          v: INK_PROTOCOL_VERSION,
+          type: 'companion-stroke-undo',
+          pairGen: redeemed.pairGen,
+          roomEpoch: sketchPage.meta.roomEpoch,
+          pageId: sketchPage.meta.pageId,
+          pageRevision: sketchPage.meta.pageRevision,
+          strokeId: targetId,
+        })
+      );
+    },
+    [redeemed, sketchPage, sketchStrokes]
+  );
+
+  const handleSketchPointerMove = useCallback(
+    (x: number, y: number) => {
+      const channel = controlChannelRef.current;
+      if (!redeemed || !sketchPage || !channel || channel.readyState !== 'open') {
+        return;
+      }
+      channel.send(
+        JSON.stringify({
+          v: INK_PROTOCOL_VERSION,
+          type: 'companion-pointer',
+          pairGen: redeemed.pairGen,
+          roomEpoch: sketchPage.meta.roomEpoch,
+          pageId: sketchPage.meta.pageId,
+          pageRevision: sketchPage.meta.pageRevision,
+          x,
+          y,
+          color: '#dc2626',
+        })
+      );
+    },
+    [redeemed, sketchPage]
+  );
+
   if (stage === 'redeeming') {
     return (
       <section className="card" data-testid="companion-redeeming">
@@ -501,97 +690,170 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
   }
 
   return (
-    <section className="card" data-testid="companion-active-view">
+    <section
+      className="card"
+      data-testid="companion-active-view"
+      data-companion-mode={mode}
+      data-video-track-enabled={String(videoTrackEnabled)}
+      data-torch-on={String(Boolean(settings.torch))}
+    >
       <div className="room-header">
         <div>
-          <p className="eyebrow">Paired phone camera · Room {redeemed?.roomCode}</p>
+          <p className="eyebrow">
+            {mode === 'sketch' ? 'Phone Sketch Pad' : 'Paired phone camera'} · Room{' '}
+            {redeemed?.roomCode}
+          </p>
           <h1 className="hero-title">Private to {redeemed?.ownerNickname}</h1>
         </div>
         <span
-          className={`badge ${paused ? 'badge-warning' : rtcState === 'connected' ? 'badge-success' : 'badge-neutral'}`}
+          className={`badge ${
+            paused
+              ? 'badge-warning'
+              : mode === 'sketch'
+                ? 'badge-primary'
+                : rtcState === 'connected'
+                  ? 'badge-success'
+                  : 'badge-neutral'
+          }`}
           data-testid="companion-status-badge"
         >
-          {paused ? 'Paused' : `Link: ${rtcState}`}
+          {paused ? 'Paused' : mode === 'sketch' ? 'Sketch Pad' : `Link: ${rtcState}`}
         </span>
       </div>
 
-      <p className="panel-note">
-        Video only (no mic/speaker). Captured photos and imports go privately to your laptop first —
-        classmates see nothing until you approve.
-      </p>
+      {mode === 'sketch' ? (
+        <>
+          <div className="sketch-mode-banner" data-testid="companion-sketch-badge">
+            Sketch Pad — shared ink live with room (camera paused)
+          </div>
 
-      <div className="viewfinder-box">
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className={`viewfinder-video ${paused ? 'viewfinder-paused' : ''}`}
-          style={{ transform: `rotate(${settings.rotation}deg)` }}
-          data-testid="companion-local-video"
-        />
-      </div>
+          {sketchPage && redeemed ? (
+            <StudyCanvas
+              page={sketchPage.meta}
+              imageUrl={sketchPage.objectUrl}
+              strokes={sketchStrokes}
+              remotePointers={[]}
+              authorPeerId={redeemed.ownerPeerId}
+              mode="sketch-pad"
+              onCommitStroke={handleSketchCommitStroke}
+              onUndo={handleSketchUndo}
+              onPointerMove={handleSketchPointerMove}
+              onPointerClear={() => undefined}
+            />
+          ) : (
+            <p className="panel-note" data-testid="companion-sketch-loading">
+              Loading the approved study page from your laptop…
+            </p>
+          )}
 
-      {lastCommandSummary && (
-        <p className="muted-text" data-testid="companion-last-command">
-          Last command: {lastCommandSummary}
-        </p>
+          <div className="action-row" style={{ marginTop: '0.85rem' }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                void handleExitSketchMode();
+              }}
+              data-testid="companion-exit-sketch-button"
+            >
+              Back to Camera
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                void handleRevoke();
+              }}
+              data-testid="companion-revoke-button"
+            >
+              Unpair / Revoke
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="panel-note">
+            Video only (no mic/speaker). Captured photos and imports go privately to your laptop
+            first — classmates see nothing until you approve.
+          </p>
+
+          <div className="viewfinder-box">
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`viewfinder-video ${paused ? 'viewfinder-paused' : ''}`}
+              style={{ transform: `rotate(${settings.rotation}deg)` }}
+              data-testid="companion-local-video"
+            />
+          </div>
+
+          {lastCommandSummary && (
+            <p className="muted-text" data-testid="companion-last-command">
+              Last command: {lastCommandSummary}
+            </p>
+          )}
+
+          {draftStatus && (
+            <p
+              className="feedback feedback-success"
+              role="status"
+              data-testid="companion-draft-status"
+            >
+              {draftStatus}
+            </p>
+          )}
+
+          {errorMessage && (
+            <div className="feedback feedback-error" role="alert">
+              {errorMessage}
+            </div>
+          )}
+
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="sr-only"
+            onChange={(e) => {
+              void handleGalleryImport(e);
+            }}
+            data-testid="companion-import-input"
+          />
+
+          <div className="action-row" style={{ marginTop: '0.85rem' }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={!transferReady}
+              onClick={() => importInputRef.current?.click()}
+              data-testid="companion-import-button"
+            >
+              Import gallery / screenshot
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                void handleTogglePause();
+              }}
+              data-testid="companion-pause-button"
+            >
+              {paused ? 'Resume camera' : 'Pause camera'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                void handleRevoke();
+              }}
+              data-testid="companion-revoke-button"
+            >
+              Unpair / Revoke
+            </button>
+          </div>
+        </>
       )}
-
-      {draftStatus && (
-        <p className="feedback feedback-success" role="status" data-testid="companion-draft-status">
-          {draftStatus}
-        </p>
-      )}
-
-      {errorMessage && (
-        <div className="feedback feedback-error" role="alert">
-          {errorMessage}
-        </div>
-      )}
-
-      <input
-        ref={importInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        className="sr-only"
-        onChange={(e) => {
-          void handleGalleryImport(e);
-        }}
-        data-testid="companion-import-input"
-      />
-
-      <div className="action-row" style={{ marginTop: '0.85rem' }}>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          disabled={!transferReady}
-          onClick={() => importInputRef.current?.click()}
-          data-testid="companion-import-button"
-        >
-          Import gallery / screenshot
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => {
-            void handleTogglePause();
-          }}
-          data-testid="companion-pause-button"
-        >
-          {paused ? 'Resume camera' : 'Pause camera'}
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            void handleRevoke();
-          }}
-          data-testid="companion-revoke-button"
-        >
-          Unpair / Revoke
-        </button>
-      </div>
     </section>
   );
 }

@@ -7,6 +7,7 @@ import {
   type CameraSettingsSnapshot,
   type CompanionCapabilitiesMessage,
   type CompanionCommandResultMessage,
+  type CompanionMode,
   type CompanionStateMessage,
 } from '@platform-lounge/protocol';
 import {
@@ -22,12 +23,12 @@ export interface PhoneCameraControllerOptions {
 }
 
 /**
- * Phone-side camera controller for Phase 3B.
+ * Phone-side camera controller for Phase 3B / 4B.
  *
  * Enforces:
  * - Strict pairGen matching and bounded seen-reqId deduplication (idempotent shutters)
  * - Honest applied / unsupported / unconfirmed / failed command results
- * - Torch forced OFF before pause, backgrounding (visibilitychange), or revocation
+ * - Torch forced OFF before pause, backgrounding (visibilitychange), sketch mode, or revocation
  * - Video-only operation (never touches audio)
  */
 export class PhoneCameraController {
@@ -39,6 +40,7 @@ export class PhoneCameraController {
   private readonly seenReqIds = new BoundedReqIdSet();
 
   private rotation: CameraRotationDegrees = 0;
+  private mode: CompanionMode = 'camera';
   private paused = false;
   private revoked = false;
   private torchOn = false;
@@ -61,6 +63,10 @@ export class PhoneCameraController {
     return this.revoked;
   }
 
+  public getMode(): CompanionMode {
+    return this.mode;
+  }
+
   public getSettingsSnapshot(): CameraSettingsSnapshot {
     let raw: { torch?: boolean; zoom?: number } = {};
     try {
@@ -76,6 +82,7 @@ export class PhoneCameraController {
       ...(this.capabilities.zoom && typeof raw.zoom === 'number' ? { zoom: raw.zoom } : {}),
       rotation: this.rotation,
       paused: this.paused,
+      mode: this.mode,
     };
   }
 
@@ -121,7 +128,29 @@ export class PhoneCameraController {
       this.track.enabled = false;
     } else {
       this.paused = false;
-      this.track.enabled = true;
+      this.track.enabled = this.mode === 'camera';
+    }
+    const msg = this.getStateMessage();
+    this.onStateChange?.(msg);
+    return msg;
+  }
+
+  /**
+   * Switches between live camera mode and Sketch Pad mode.
+   * Hard Hardware Safety Rule: entering 'sketch' MUST force torch OFF and
+   * suspend the camera track before Sketch Pad renders.
+   */
+  public async setMode(nextMode: CompanionMode): Promise<CompanionStateMessage> {
+    if (this.revoked) {
+      return this.getStateMessage();
+    }
+    if (nextMode === 'sketch') {
+      await this.forceTorchOff();
+      this.mode = 'sketch';
+      this.track.enabled = false;
+    } else {
+      this.mode = 'camera';
+      this.track.enabled = !this.paused;
     }
     const msg = this.getStateMessage();
     this.onStateChange?.(msg);
@@ -209,6 +238,19 @@ export class PhoneCameraController {
     }
     this.seenReqIds.add(cmd.reqId);
 
+    if (cmd.action === 'setMode') {
+      await this.setMode(cmd.mode);
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: 'setMode',
+        status: 'applied',
+        settings: this.getSettingsSnapshot(),
+      };
+    }
+
     if (this.paused) {
       return {
         v: PROTOCOL_VERSION,
@@ -219,6 +261,24 @@ export class PhoneCameraController {
         status: 'failed',
         settings: this.getSettingsSnapshot(),
         reason: 'camera_paused',
+      };
+    }
+
+    if (
+      this.mode === 'sketch' &&
+      (cmd.action === 'shutter' ||
+        cmd.action === 'setZoom' ||
+        (cmd.action === 'setTorch' && cmd.enabled))
+    ) {
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: cmd.action,
+        status: 'failed',
+        settings: this.getSettingsSnapshot(),
+        reason: 'sketch_mode_active',
       };
     }
 

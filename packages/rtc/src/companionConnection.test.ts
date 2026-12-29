@@ -29,8 +29,10 @@ class MockCompanionPC {
     return ch as unknown as RTCDataChannel;
   }
 
+  public readonly replaceTrackSpy = vi.fn().mockResolvedValue(undefined);
+
   public addTrack() {
-    return {};
+    return { replaceTrack: this.replaceTrackSpy };
   }
 
   public close() {
@@ -38,7 +40,7 @@ class MockCompanionPC {
   }
 }
 
-describe('CompanionPeerConnection (Phase 3C companion-transfer)', () => {
+describe('CompanionPeerConnection (Phase 3C/4B companion-transfer & video suspend)', () => {
   it('creates video-only transceiver plus both companion-control and companion-transfer DataChannels and closes both on revoke', () => {
     const mockPc = new MockCompanionPC();
     const controlSpy = vi.fn();
@@ -72,7 +74,7 @@ describe('CompanionPeerConnection (Phase 3C companion-transfer)', () => {
     expect(mockPc.closeSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('forbids attaching audio tracks to CompanionPeerConnection', () => {
+  it('forbids attaching audio tracks and suspends/resumes video forwarding cleanly for Sketch Mode', async () => {
     const mockPc = new MockCompanionPC();
     const phoneLink = new CompanionPeerConnection({
       side: 'companion',
@@ -91,6 +93,16 @@ describe('CompanionPeerConnection (Phase 3C companion-transfer)', () => {
     expect(() => phoneLink.attachLocalVideoTrack(audioTrack, {} as MediaStream)).toThrow(
       /forbids audio/i
     );
+
+    const videoTrack = { kind: 'video' } as MediaStreamTrack;
+    phoneLink.attachLocalVideoTrack(videoTrack, {} as MediaStream);
+
+    await phoneLink.suspendVideoForwarding();
+    expect(mockPc.replaceTrackSpy).toHaveBeenCalledWith(null);
+
+    await phoneLink.resumeVideoForwarding(videoTrack);
+    expect(mockPc.replaceTrackSpy).toHaveBeenCalledWith(videoTrack);
+
     phoneLink.close();
   });
 });

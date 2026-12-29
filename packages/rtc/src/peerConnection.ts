@@ -1,3 +1,4 @@
+import { INK_CHANNEL_LABEL, POINTER_CHANNEL_LABEL } from '@platform-lounge/ink';
 import type { IceCandidatePayload } from '@platform-lounge/protocol';
 
 export const DEFAULT_STUN_SERVERS: readonly RTCIceServer[] = [
@@ -89,6 +90,8 @@ export interface StudyPeerConnectionCallbacks {
   onStateChange(remotePeerId: string, state: PeerConnectionState): void;
   onRemoteAudioStream(remotePeerId: string, stream: MediaStream): void;
   onDataChannel(remotePeerId: string, channel: RTCDataChannel): void;
+  onInkChannel?(remotePeerId: string, channel: RTCDataChannel): void;
+  onPointerChannel?(remotePeerId: string, channel: RTCDataChannel): void;
 }
 
 export interface StudyPeerConnectionOptions {
@@ -101,10 +104,12 @@ export interface StudyPeerConnectionOptions {
 }
 
 /**
- * Manages a single peer-to-peer RTCPeerConnection for Phase 2 Study Mode:
+ * Manages a single peer-to-peer RTCPeerConnection for Study Mode:
  * - Deterministic perfect negotiation (polite/impolite)
- * - Trickled ICE over direct host + Cloudflare STUN (no TURN in Phase 2)
+ * - Trickled ICE over direct host + Cloudflare STUN
  * - Reliable ordered DataChannel for 16 KiB chunked page delivery
+ * - Reliable ordered DataChannel (`study-ink`) for durable committed strokes & undos
+ * - Unreliable unordered DataChannel (`study-pointer`) for ephemeral fading pointers
  * - Audio transceiver with mute state persisted across reconnects (never auto-unmutes)
  */
 export class StudyPeerConnection {
@@ -118,6 +123,8 @@ export class StudyPeerConnection {
   private readonly pendingIce: IceCandidatePayload[] = [];
 
   private dataChannel: RTCDataChannel | null = null;
+  private inkChannel: RTCDataChannel | null = null;
+  private pointerChannel: RTCDataChannel | null = null;
   private localAudioTrack: MediaStreamTrack | null = null;
   private muted: boolean;
   private state: PeerConnectionState = 'idle';
@@ -150,12 +157,23 @@ export class StudyPeerConnection {
 
     this.bindPeerEvents();
 
-    // Impolite peer deterministically creates the single ordered DataChannel.
+    // Impolite peer deterministically creates the page transfer, durable ink, and ephemeral pointer channels.
     if (this.role === 'impolite') {
       const channel = this.pc.createDataChannel(PAGE_TRANSFER_CHANNEL_LABEL, {
         ordered: true,
       });
       this.attachDataChannel(channel);
+
+      const ink = this.pc.createDataChannel(INK_CHANNEL_LABEL, {
+        ordered: true,
+      });
+      this.attachInkChannel(ink);
+
+      const pointer = this.pc.createDataChannel(POINTER_CHANNEL_LABEL, {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      this.attachPointerChannel(pointer);
     }
 
     this.setState('connecting');
@@ -175,6 +193,14 @@ export class StudyPeerConnection {
 
   public getDataChannel(): RTCDataChannel | null {
     return this.dataChannel;
+  }
+
+  public getInkChannel(): RTCDataChannel | null {
+    return this.inkChannel;
+  }
+
+  public getPointerChannel(): RTCDataChannel | null {
+    return this.pointerChannel;
   }
 
   public async getStats(): Promise<RTCStatsReport | null> {
@@ -315,12 +341,16 @@ export class StudyPeerConnection {
       return;
     }
     this.closed = true;
-    try {
-      this.dataChannel?.close();
-    } catch {
-      // Ignore close errors.
+    for (const ch of [this.dataChannel, this.inkChannel, this.pointerChannel]) {
+      try {
+        ch?.close();
+      } catch {
+        // Ignore close errors.
+      }
     }
     this.dataChannel = null;
+    this.inkChannel = null;
+    this.pointerChannel = null;
     try {
       this.pc.close();
     } catch {
@@ -361,6 +391,10 @@ export class StudyPeerConnection {
       }
       if (event.channel.label === PAGE_TRANSFER_CHANNEL_LABEL) {
         this.attachDataChannel(event.channel);
+      } else if (event.channel.label === INK_CHANNEL_LABEL) {
+        this.attachInkChannel(event.channel);
+      } else if (event.channel.label === POINTER_CHANNEL_LABEL) {
+        this.attachPointerChannel(event.channel);
       }
     };
 
@@ -377,6 +411,16 @@ export class StudyPeerConnection {
     this.dataChannel = channel;
     channel.binaryType = 'arraybuffer';
     this.callbacks.onDataChannel(this.remotePeerId, channel);
+  }
+
+  private attachInkChannel(channel: RTCDataChannel): void {
+    this.inkChannel = channel;
+    this.callbacks.onInkChannel?.(this.remotePeerId, channel);
+  }
+
+  private attachPointerChannel(channel: RTCDataChannel): void {
+    this.pointerChannel = channel;
+    this.callbacks.onPointerChannel?.(this.remotePeerId, channel);
   }
 
   private async makeAndSendOffer(iceRestart: boolean): Promise<void> {

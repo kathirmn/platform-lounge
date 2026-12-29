@@ -142,7 +142,9 @@ export function App({ userAgentOverride }: AppProps) {
   >(null);
 
   const rtc = useStudyRoomRtc({
+    roomCode: activeSession?.roomCode ?? null,
     activePeerId: activeSession?.peerId ?? null,
+    localNickname: activeSession?.nickname ?? 'Student',
     peers,
     signalingConnectionState: connectionState,
     clientRef,
@@ -461,7 +463,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 3C–3D Capture &amp; Import</span>
+          <span className="phase-pill">Phase 4A–4B Shared Ink</span>
         </div>
       </header>
 
@@ -558,6 +560,7 @@ export function App({ userAgentOverride }: AppProps) {
             )}
 
             <RoomMediaPanel
+              activePeerId={activeSession.peerId}
               rtcState={rtc.overallRtcState}
               isMuted={rtc.isMuted}
               micGranted={rtc.micGranted}
@@ -581,14 +584,26 @@ export function App({ userAgentOverride }: AppProps) {
               }}
               privateDraft={privateDraft}
               onPrivateDraftChange={setPrivateDraft}
+              activeSharedPage={rtc.activeSharedPage}
+              inkStrokes={rtc.inkStrokes}
+              remotePointers={rtc.remotePointers}
+              onCommitStroke={rtc.commitLocalStroke}
+              onUndoStroke={rtc.undoLocalStroke}
+              onPointerMove={rtc.sendLocalPointer}
+              onPointerClear={rtc.clearLocalPointer}
             />
 
             <OwnerCompanionPanel
               roomCode={activeSession.roomCode}
               sessionToken={activeSession.sessionToken}
               activeCompanion={activeCompanion}
+              activeSharedPage={rtc.activeSharedPage}
+              inkStrokes={rtc.inkStrokes}
               onRevokeCompanion={handleRevokeCompanion}
               onDraftReceived={setPrivateDraft}
+              onRelayCompanionStroke={rtc.relayCompanionStroke}
+              onRelayCompanionUndo={rtc.relayCompanionUndo}
+              onRelayCompanionPointer={rtc.relayCompanionPointer}
             />
 
             <section className="roster-box" aria-labelledby="roster-heading">

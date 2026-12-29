@@ -12,6 +12,7 @@
     }
   },
   "dependencies": {
+    "@platform-lounge/ink": "*",
     "@platform-lounge/protocol": "*"
   },
   "scripts": {

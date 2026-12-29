@@ -43,6 +43,7 @@ export class CompanionPeerConnection {
   private readonly pendingIce: IceCandidatePayload[] = [];
   private controlChannel: RTCDataChannel | null = null;
   private transferChannel: RTCDataChannel | null = null;
+  private videoSender: RTCRtpSender | null = null;
   private state: PeerConnectionState = 'idle';
   private closed = false;
 
@@ -103,7 +104,34 @@ export class CompanionPeerConnection {
     if (track.kind !== 'video') {
       throw new Error('CompanionPeerConnection forbids audio tracks.');
     }
-    this.pc.addTrack(track, stream);
+    this.videoSender = this.pc.addTrack(track, stream);
+  }
+
+  /**
+   * Phase 4B hardware safety: stops forwarding live camera video to the owner
+   * when entering Sketch Pad mode without tearing down the DataChannels.
+   */
+  public async suspendVideoForwarding(): Promise<void> {
+    if (this.closed || !this.videoSender || typeof this.videoSender.replaceTrack !== 'function') {
+      return;
+    }
+    await this.videoSender.replaceTrack(null);
+  }
+
+  /**
+   * Resumes forwarding the companion camera video track when returning from Sketch Pad mode.
+   */
+  public async resumeVideoForwarding(track: MediaStreamTrack): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    if (track.kind !== 'video') {
+      throw new Error('CompanionPeerConnection forbids audio tracks.');
+    }
+    if (!this.videoSender || typeof this.videoSender.replaceTrack !== 'function') {
+      return;
+    }
+    await this.videoSender.replaceTrack(track);
   }
 
   /**

@@ -129,8 +129,12 @@ describe('packages/rtc', () => {
       },
     });
 
-    // Only impolite peer creates the DataChannel
-    expect(impoliteMock.createdChannels).toEqual(['page-transfer']);
+    // Only impolite peer creates the DataChannels (page-transfer, durable study-ink, ephemeral study-pointer)
+    expect(impoliteMock.createdChannels).toEqual([
+      'page-transfer',
+      'study-ink',
+      'study-pointer',
+    ]);
     expect(politeMock.createdChannels).toEqual([]);
 
     // Both peers enter have-local-offer simultaneously (glare / collision)

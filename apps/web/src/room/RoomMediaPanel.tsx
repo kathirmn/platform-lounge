@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { sanitizeAndNormalizeImage } from '@platform-lounge/camera';
+import type { InkStroke, RemotePointerState } from '@platform-lounge/ink';
 import type { PeerConnectionState } from '@platform-lounge/rtc';
+import { StudyCanvas } from '../canvas/StudyCanvas';
 import { PrivateDraftReview, type PrivateDraftInput } from './PrivateDraftReview';
 import { SinglePhoneCaptureModal } from './SinglePhoneCaptureModal';
 import { generateSyntheticTestPng } from './syntheticImage';
-import type { OutboundTransferView, ReceivedPageView } from './useStudyRoomRtc';
+import type {
+  ActiveSharedPageView,
+  OutboundTransferView,
+  ReceivedPageView,
+} from './useStudyRoomRtc';
 
 interface RemoteAudioElementProps {
   readonly peerId: string;
@@ -48,6 +54,7 @@ function RemoteAudioElement({
 }
 
 interface RoomMediaPanelProps {
+  readonly activePeerId: string;
   readonly rtcState: PeerConnectionState;
   readonly isMuted: boolean;
   readonly micGranted: boolean;
@@ -65,6 +72,13 @@ interface RoomMediaPanelProps {
   readonly onRetryTransfer: (pageId: string, peerId: string) => void;
   readonly privateDraft: PrivateDraftInput | null;
   readonly onPrivateDraftChange: (draft: PrivateDraftInput | null) => void;
+  readonly activeSharedPage: ActiveSharedPageView | null;
+  readonly inkStrokes: readonly InkStroke[];
+  readonly remotePointers: readonly RemotePointerState[];
+  readonly onCommitStroke: (stroke: InkStroke) => void;
+  readonly onUndoStroke: (strokeId?: string) => void;
+  readonly onPointerMove: (x: number, y: number) => void;
+  readonly onPointerClear: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -75,6 +89,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function RoomMediaPanel({
+  activePeerId,
   rtcState,
   isMuted,
   micGranted,
@@ -92,6 +107,13 @@ export function RoomMediaPanel({
   onRetryTransfer,
   privateDraft,
   onPrivateDraftChange,
+  activeSharedPage,
+  inkStrokes,
+  remotePointers,
+  onCommitStroke,
+  onUndoStroke,
+  onPointerMove,
+  onPointerClear,
 }: RoomMediaPanelProps) {
   const unlockCounterRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -233,6 +255,21 @@ export function RoomMediaPanel({
             onSendPage(approved.bytes, approved.mimeType, approved.label);
             onPrivateDraftChange(null);
           }}
+        />
+      )}
+
+      {activeSharedPage && (
+        <StudyCanvas
+          page={activeSharedPage.meta}
+          imageUrl={activeSharedPage.objectUrl}
+          strokes={inkStrokes}
+          remotePointers={remotePointers}
+          authorPeerId={activePeerId}
+          mode="room"
+          onCommitStroke={onCommitStroke}
+          onUndo={onUndoStroke}
+          onPointerMove={onPointerMove}
+          onPointerClear={onPointerClear}
         />
       )}
 

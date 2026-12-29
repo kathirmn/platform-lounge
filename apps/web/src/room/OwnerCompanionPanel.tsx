@@ -2,6 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { clampZoom, createZoomCoalescer } from '@platform-lounge/camera';
 import {
+  INK_PROTOCOL_VERSION,
+  parseCompanionSketchMessage,
+  type CompanionPointerMessage,
+  type CompanionStrokeCommitMessage,
+  type CompanionStrokeUndoMessage,
+  type InkStroke,
+} from '@platform-lounge/ink';
+import {
   PROTOCOL_VERSION,
   createPairingUrl,
   parseCompanionControlMessage,
@@ -9,12 +17,14 @@ import {
   type CameraRotationDegrees,
   type CameraSettingsSnapshot,
   type CompanionCommandResultMessage,
+  type CompanionMode,
 } from '@platform-lounge/protocol';
 import type { PeerConnectionState } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { copyTextWithFallback } from '../lib/clipboard';
 import { ApiError, requestCompanionPair } from '../signaling/client';
 import type { PrivateDraftInput } from './PrivateDraftReview';
+import type { ActiveSharedPageView } from './useStudyRoomRtc';
 
 export interface ActiveCompanionHandle {
   readonly companionPeerId: string;
@@ -29,8 +39,22 @@ interface OwnerCompanionPanelProps {
   readonly roomCode: string;
   readonly sessionToken: string;
   readonly activeCompanion: ActiveCompanionHandle | null;
+  readonly activeSharedPage: ActiveSharedPageView | null;
+  readonly inkStrokes: readonly InkStroke[];
   readonly onRevokeCompanion: (pairGen: number) => void;
   readonly onDraftReceived: (draft: PrivateDraftInput) => void;
+  readonly onRelayCompanionStroke: (
+    msg: CompanionStrokeCommitMessage,
+    expectedPairGen: number
+  ) => boolean;
+  readonly onRelayCompanionUndo: (
+    msg: CompanionStrokeUndoMessage,
+    expectedPairGen: number
+  ) => boolean;
+  readonly onRelayCompanionPointer: (
+    msg: CompanionPointerMessage,
+    expectedPairGen: number
+  ) => boolean;
 }
 
 function makeReqId(): string {
@@ -47,8 +71,13 @@ export function OwnerCompanionPanel({
   roomCode,
   sessionToken,
   activeCompanion,
+  activeSharedPage,
+  inkStrokes,
   onRevokeCompanion,
   onDraftReceived,
+  onRelayCompanionStroke,
+  onRelayCompanionUndo,
+  onRelayCompanionPointer,
 }: OwnerCompanionPanelProps) {
   const [pairingUrl, setPairingUrl] = useState<string | null>(null);
   const [qrSvg, setQrSvg] = useState<string | null>(null);
@@ -62,13 +91,22 @@ export function OwnerCompanionPanel({
   const [settings, setSettings] = useState<CameraSettingsSnapshot>({
     rotation: 0,
     paused: false,
+    mode: 'camera',
   });
   const [channelOpen, setChannelOpen] = useState(false);
   const [lastResult, setLastResult] = useState<CompanionCommandResultMessage | null>(null);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const transferSessionRef = useRef<PageTransferSession | null>(null);
+  const lastSyncedSketchKeyRef = useRef<string | null>(null);
   const onDraftReceivedRef = useRef(onDraftReceived);
   onDraftReceivedRef.current = onDraftReceived;
+  const onRelayStrokeRef = useRef(onRelayCompanionStroke);
+  onRelayStrokeRef.current = onRelayCompanionStroke;
+  const onRelayUndoRef = useRef(onRelayCompanionUndo);
+  onRelayUndoRef.current = onRelayCompanionUndo;
+  const onRelayPointerRef = useRef(onRelayCompanionPointer);
+  onRelayPointerRef.current = onRelayCompanionPointer;
 
   // Countdown timer for 5-minute QR expiry.
   useEffect(() => {
@@ -99,9 +137,10 @@ export function OwnerCompanionPanel({
       setPairError(null);
     } else {
       setCapabilities(null);
-      setSettings({ rotation: 0, paused: false });
+      setSettings({ rotation: 0, paused: false, mode: 'camera' });
       setChannelOpen(false);
       setLastResult(null);
+      lastSyncedSketchKeyRef.current = null;
     }
   }, [activeCompanion]);
 
@@ -114,10 +153,12 @@ export function OwnerCompanionPanel({
     el.srcObject = activeCompanion?.remoteStream ?? null;
   }, [activeCompanion?.remoteStream]);
 
-  // Listen to companion-transfer DataChannel for incoming private drafts (phone -> owner only).
+  // Listen to companion-transfer DataChannel for incoming private drafts (phone -> owner only)
+  // and reuse it to send approved pages to the phone for Sketch Pad mode.
   useEffect(() => {
     const transferChannel = activeCompanion?.transferChannel;
     if (!transferChannel) {
+      transferSessionRef.current = null;
       return;
     }
     const session = new PageTransferSession({
@@ -133,12 +174,16 @@ export function OwnerCompanionPanel({
         });
       },
     });
+    transferSessionRef.current = session;
     return () => {
       session.destroy();
+      if (transferSessionRef.current === session) {
+        transferSessionRef.current = null;
+      }
     };
   }, [activeCompanion?.transferChannel]);
 
-  // Listen to companion-control DataChannel messages.
+  // Listen to companion-control DataChannel messages (camera results + Phase 4B sketch relay).
   useEffect(() => {
     const channel = activeCompanion?.controlChannel;
     if (!channel) {
@@ -151,6 +196,19 @@ export function OwnerCompanionPanel({
       if (typeof event.data !== 'string') {
         return;
       }
+      // First check Phase 4B companion sketch relay messages.
+      const sketchMsg = parseCompanionSketchMessage(event.data);
+      if (sketchMsg) {
+        if (sketchMsg.type === 'companion-stroke-commit') {
+          onRelayStrokeRef.current(sketchMsg, activeCompanion.pairGen);
+        } else if (sketchMsg.type === 'companion-stroke-undo') {
+          onRelayUndoRef.current(sketchMsg, activeCompanion.pairGen);
+        } else if (sketchMsg.type === 'companion-pointer') {
+          onRelayPointerRef.current(sketchMsg, activeCompanion.pairGen);
+        }
+        return;
+      }
+
       const msg = parseCompanionControlMessage(event.data);
       if (!msg || msg.pairGen !== activeCompanion.pairGen) {
         return;
@@ -198,6 +256,43 @@ export function OwnerCompanionPanel({
     },
     [activeCompanion]
   );
+
+  // Keep paired phone synced with the active page & committed strokes while in Sketch Mode.
+  useEffect(() => {
+    if (
+      !activeCompanion ||
+      !channelOpen ||
+      settings.mode !== 'sketch' ||
+      !activeSharedPage
+    ) {
+      return;
+    }
+    const controlChannel = activeCompanion.controlChannel;
+    if (!controlChannel || controlChannel.readyState !== 'open') {
+      return;
+    }
+
+    const sketchPageKey = `sketch_${activeSharedPage.meta.pageId}_r${activeSharedPage.meta.pageRevision}`;
+    if (lastSyncedSketchKeyRef.current !== sketchPageKey && transferSessionRef.current) {
+      lastSyncedSketchKeyRef.current = sketchPageKey;
+      void transferSessionRef.current.sendPage({
+        transferId: `sktx_${Date.now()}`,
+        pageId: sketchPageKey,
+        mimeType: activeSharedPage.mimeType,
+        bytes: activeSharedPage.bytes,
+      });
+    }
+
+    controlChannel.send(
+      JSON.stringify({
+        v: INK_PROTOCOL_VERSION,
+        type: 'companion-ink-sync',
+        pairGen: activeCompanion.pairGen,
+        page: activeSharedPage.meta,
+        strokes: inkStrokes,
+      })
+    );
+  }, [activeCompanion, activeSharedPage, channelOpen, inkStrokes, settings.mode]);
 
   const zoomCoalescer = useMemo(
     () =>
@@ -247,8 +342,18 @@ export function OwnerCompanionPanel({
     setCopiedPair(ok);
   }, [pairingUrl]);
 
+  const isSketchMode = settings.mode === 'sketch';
   const controlsDisabled =
-    !activeCompanion || !channelOpen || settings.paused || activeCompanion.rtcState !== 'connected';
+    !activeCompanion ||
+    !channelOpen ||
+    settings.paused ||
+    isSketchMode ||
+    activeCompanion.rtcState !== 'connected';
+
+  const handleToggleMode = () => {
+    const nextMode: CompanionMode = isSketchMode ? 'camera' : 'sketch';
+    sendCommand({ action: 'setMode', mode: nextMode });
+  };
 
   const handleRotate = () => {
     const next = (((settings.rotation + 90) % 360) as CameraRotationDegrees);
@@ -282,10 +387,20 @@ export function OwnerCompanionPanel({
         </h2>
         {activeCompanion ? (
           <span
-            className={`badge ${settings.paused ? 'badge-warning' : 'badge-success'}`}
+            className={`badge ${
+              settings.paused
+                ? 'badge-warning'
+                : isSketchMode
+                  ? 'badge-primary'
+                  : 'badge-success'
+            }`}
             data-testid="owner-companion-badge"
           >
-            {settings.paused ? 'Phone paused' : `Paired (gen ${activeCompanion.pairGen})`}
+            {settings.paused
+              ? 'Phone paused'
+              : isSketchMode
+                ? `Sketch Pad (gen ${activeCompanion.pairGen})`
+                : `Paired (gen ${activeCompanion.pairGen})`}
           </span>
         ) : (
           <span className="badge badge-neutral">Not paired</span>
@@ -348,23 +463,41 @@ export function OwnerCompanionPanel({
       ) : (
         <div data-testid="owner-companion-preview">
           <div className="private-banner" data-testid="private-preview-badge">
-            Private preview — classmates cannot see this yet
+            {isSketchMode
+              ? 'Phone in Sketch Pad mode — camera & torch off; phone strokes relay under your name'
+              : 'Private preview — classmates cannot see this yet'}
           </div>
 
-          <div className="viewfinder-box">
-            <video
-              ref={previewVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`viewfinder-video ${settings.paused ? 'viewfinder-paused' : ''}`}
-              style={{ transform: `rotate(${settings.rotation}deg)` }}
-              data-testid="owner-preview-video"
-            />
-          </div>
+          {!isSketchMode && (
+            <div className="viewfinder-box">
+              <video
+                ref={previewVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`viewfinder-video ${settings.paused ? 'viewfinder-paused' : ''}`}
+                style={{ transform: `rotate(${settings.rotation}deg)` }}
+                data-testid="owner-preview-video"
+              />
+            </div>
+          )}
 
           <div className="companion-controls">
             <div className="action-row">
+              <button
+                type="button"
+                className={`btn btn-compact ${isSketchMode ? 'btn-primary' : 'btn-secondary'}`}
+                disabled={
+                  !channelOpen ||
+                  activeCompanion.rtcState !== 'connected' ||
+                  (!isSketchMode && !activeSharedPage)
+                }
+                onClick={handleToggleMode}
+                data-testid="companion-mode-toggle"
+              >
+                {isSketchMode ? 'Back to Camera' : 'Switch to Sketch Pad'}
+              </button>
+
               <button
                 type="button"
                 className="btn btn-secondary btn-compact"
