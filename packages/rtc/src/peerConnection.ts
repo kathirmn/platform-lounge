@@ -146,7 +146,8 @@ export class StudyPeerConnection {
 
     const config: RTCConfiguration = {
       iceServers: [...(options.iceServers ?? DEFAULT_STUN_SERVERS)],
-      iceCandidatePoolSize: 2,
+      // Keep candidate pooling off: Chromium can trickle pooled candidates under a stale
+      // ICE ufrag, which leaves one side of the link stuck in "checking".
     };
 
     const factory =

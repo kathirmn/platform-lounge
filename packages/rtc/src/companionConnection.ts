@@ -71,7 +71,8 @@ export class CompanionPeerConnection {
       iceServers: options.iceServers
         ? [...options.iceServers]
         : [...DEFAULT_STUN_SERVERS, { urls: 'stun:stun.l.google.com:19302' }],
-      iceCandidatePoolSize: 2,
+      // Keep candidate pooling off: Chromium can trickle pooled candidates under a stale
+      // ICE ufrag, which leaves one side of the link stuck in "checking".
     };
 
     const factory =
