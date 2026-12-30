@@ -11,7 +11,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
 - [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5D local & live deployed automated checks pass; awaiting real-device 5G+ ↔ Wi-Fi TURN recovery and the physical 4-device Wi-Fi check)
 - [ ] Phase 6 — Scan a set of pages and pilot the app (`PENDING` — 6A–6C local & live deployed automated checks pass; awaiting real-device checks and the 6D campus pilot)
-- [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge & 7B Offline Study Vault / Installable PWA local & live deployed automated checks pass; awaiting physical multi-device face-grid/screen-share check and physical mobile "Add to Home Screen" & offline reopen check)
+- [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge, 7B Offline Study Vault / Installable PWA, and 7C Audio Ergonomics / Host Controls / Study Timer / Dark Mode local & live deployed automated checks pass; awaiting physical multi-device checks)
 
 ---
 
@@ -493,4 +493,47 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `10ae552` to return cleanly to `4691845` (Phase 7A).
   - **Next selectable step**: Physical mobile "Add to Home Screen" & offline reopen check (and remaining Phase 3–7A physical checks). Do **not** start Phase 7C.
+
+---
+
+### Phase 7C • Commercial UX Polish, Audio Ergonomics, Study Timer & Host Controls
+
+- Status — PENDING strictly for physical multi-device audio/PTT/theme feel check. Local and live deployed automated checks: **PASS**. (All existing `PENDING` statuses for Phases 3–7B preserved untouched.)
+- Revision and files — Commit `630f42a` on `main`, build `phase7c-20261230-01`:
+  - Protocol & Worker moderation: `packages/protocol/src/timer.ts`, `packages/protocol/src/timer.test.ts`, `packages/protocol/src/signaling.ts`, `packages/protocol/src/index.ts`, `apps/worker/src/room/RoomDurableObject.ts`, `apps/worker/src/room/moderation.test.ts`, `apps/worker/src/buildInfo.ts`
+  - Audio ergonomics, P2P synced timer & raise hand: `apps/web/src/audio/useAudioActivity.ts`, `apps/web/src/room/StudyTimer.tsx`, `apps/web/src/room/useStudyRoomRtc.ts`, `apps/web/src/room/useRoomShortcuts.ts`, `apps/web/src/room/useRoomShortcuts.test.ts`, `apps/web/src/room/RoomMediaPanel.tsx`, `apps/web/src/room/pilot.ts`, `apps/web/src/signaling/client.ts`, `apps/web/src/hangout/HangoutWorkspace.tsx`
+  - Dark/Light/System theme & studio layout: `apps/web/src/theme/useTheme.ts`, `apps/web/src/theme/useTheme.test.ts`, `apps/web/index.html`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`
+  - E2E & docs: `tests/e2e/phase7c.spec.ts`, `tests/e2e/phase5cd.spec.ts`, `tests/e2e/phase6d.spec.ts`, `tests/e2e/phase7b.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes (run serially in order) —
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run build` (`protocol` + `ink` + `export` + `camera` + `rtc` + `transfer` + `web` production bundle; **ZERO Vite `>500 kB` chunk warnings** — `index` 235.08 kB / 68.57 kB gzip, `react-vendor` 221.82 kB / 69.02 kB gzip, lazy `pdf-vendor` 428.60 kB / 177.64 kB gzip) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: **183/183** tests passed across **34** files, including 8 new Phase 7C unit tests) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`; `Total Upload: 75.77 KiB / gzip: 16.10 KiB`; bindings `ROOMS`, `BUDGET`, `ASSETS`; `v1`/`v2` DO migrations and `keep_vars` untouched) → exit `0`
+  - `npx playwright test --workers=1` (full Phase 0–7C local regression suite against local `wrangler dev`: **25/25** tests passed in 3.9m) → exit `0`
+  - `curl -sS https://platform-lounge.mnkathir2004.workers.dev/api/health` (after 90s Cloudflare auto-deploy wait) → exit `0`: `{"ok":true,"phase":"7C","buildId":"phase7c-20261230-01","turnProvider":"cloudflare","turnConfigured":false}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase7c.spec.ts --workers=1` (live deployed Phase 7C suite, `direct-only` policy, zero metered TURN grants used: **2/2** passed in 6.3s) → exit `0`
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (3 isolated contexts: `1280×800` desktop Host + `390×844` mobile Guest 1 & Guest 2) against local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/`).
+  - Physical multi-device audio/PTT/theme feel check: **not yet run**.
+- Expected outcome and observed result —
+  - **Host Room Lock & Kick**: Host locks room → `presence` broadcasts `locked: true` → new guest receives `403 room_locked` while existing admitted peers can still reconnect → Host unlocks → Guest 2 joins → Host kicks Guest 2 → `RoomDurableObject` revokes Guest 2's stored `sessionToken`, sends `kicked`, closes with `4011`, and Guest 2 shows *"You were removed from the room by the host."* without auto-reconnecting while Host + Guest 1 remain connected.
+  - **Synced P2P Study Timer & Raise Hand**: Host starts/pauses/resets the `25m Focus` / `50m Deep Study` / `5m Break` timer synced over the reliable DataChannel with drift-free `anchorEpochMs` countdown and synthesized Web Audio chime; any participant toggles Raise Hand (`H` shortcut or dock button) synced P2P to roster & Hangout tiles.
+  - **Audio Ergonomics**: Active-speaker RMS detection (`useAudioActivity.ts`) with clean `AudioContext` teardown; Push-to-Talk (`Space` hold/release/blur) temporarily unmutes ONLY after mic permission is granted and while muted outside inputs/buttons; per-peer local volume slider (`0%–100%`) and local mute toggle; post-consent `enumerateDevices()` microphone switcher (`replaceTrack` without renegotiation drops).
+  - **Dark/Light/System Theme & Studio Dock**: Zero-flash pre-paint theme script in `index.html`, persisted `localStorage` theme selector on landing and room header, responsive studio grid with collapsible side rail and sticky bottom control dock.
+- Privacy and failure-path checks —
+  - Zero `getUserMedia` or `enumerateDevices` calls on landing or room join (`__gumCalls + __enumCalls === 0`).
+  - Inspected all WebSocket frames (`framesent` & `framereceived`) across all 3 pages in both local and live runs: zero `study-timer` or `raise-hand` frames crossed WebSocket signaling (`RoomDurableObject` also explicitly rejects both with `forbidden_payload`).
+  - Non-host lock/kick and host self-kick are rejected server-side (`unauthorized_host_action` / `invalid_field`).
+  - Confirmed **0** unexpected console/page errors and **0px** horizontal overflow at `1280×800` desktop and `390×844` mobile in both Light and Dark themes.
+- Earlier phase regressions — None. All 23 earlier Playwright E2E tests (Phase 0 through Phase 7B) and all 175 earlier Vitest unit tests pass unchanged alongside the new Phase 7C tests (`183/183` unit, `25/25` E2E).
+- Missing evidence or failing test —
+  - **Physical multi-device audio/PTT/theme feel check to mark Phase 7C `PASS`**:
+    1. Open `https://platform-lounge.mnkathir2004.workers.dev/` on laptop Chrome + phone Chrome/Safari, toggle Dark/Light theme and verify contrast across Study Canvas, Hangout Lounge, and Saved Study Decks.
+    2. Join a room with 2+ physical devices, confirm zero startup prompts, enable mic, verify speaking ring lights up on active speaker, test per-peer volume slider & mic selector, mute and hold `Space` for Push-to-Talk, test Host Lock/Kick and P2P Focus Timer chime + Raise Hand (`H`).
+    3. Record physical device/OS/browser results here to mark Phase 7C `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `630f42a` to return cleanly to `39c9e16` (Phase 7B).
+  - **Next selectable step**: Combined physical multi-device walkthrough across Phases 3–7C.
+
 
