@@ -103,7 +103,7 @@ test('host policy, sanitized diagnostics and clean room re-entry', async ({ brow
     }
     expect(raw).not.toMatch(/https?:|turn:|candidate:|credential|secret|sdp|(?:[0-9]+[.]){3}[0-9]+|::/i);
     const report = JSON.parse(raw);
-    expect(report).toMatchObject({ phase: '7A', buildId: 'phase7a-20261230-01',
+    expect(report).toMatchObject({ phase: '7B', buildId: 'phase7b-20261230-01',
       relayPolicy: 'direct-only', roomPeerCount: 2, deckPageCount: 1, companionPaired: false });
     expect(report.peers).toHaveLength(1);
     expect(report.peers[0].dataChannelState).toBe('open');

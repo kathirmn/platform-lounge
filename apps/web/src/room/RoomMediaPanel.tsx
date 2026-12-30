@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderApprovedDerivative, sanitizeAndNormalizeImage } from '@platform-lounge/camera';
 import { MAX_DECK_PAGES } from '@platform-lounge/ink';
 import type {
   BlindPinRoundState,
   InkStroke,
+  InkTool,
   LocalBlindPinDraft,
   PageCorrectionSummary,
   RemotePointerState,
@@ -28,7 +29,8 @@ import {
   type DraftState,
   type PrivateDraftInput,
 } from '../deck/draftTray';
-import { PdfPreviewModal } from '../export/PdfPreviewModal';
+import { getStudyVault } from '../vault/db';
+import { buildSanitizedVaultDeck } from '../vault/sanitize';
 import { PrivateDraftReview } from './PrivateDraftReview';
 import { SinglePhoneCaptureModal } from './SinglePhoneCaptureModal';
 import { generateSyntheticTestPng } from './syntheticImage';
@@ -38,6 +40,10 @@ import type {
   OutboundTransferView,
   PublishItem,
 } from './useStudyRoomRtc';
+
+const PdfPreviewModal = lazy(() =>
+  import('../export/PdfPreviewModal').then((m) => ({ default: m.PdfPreviewModal }))
+);
 
 interface RemoteAudioElementProps {
   readonly peerId: string;
@@ -114,6 +120,9 @@ interface RoomMediaPanelProps {
   readonly blindLocalDraft: LocalBlindPinDraft;
   readonly isInkLocked: boolean;
   readonly pageSummary: PageCorrectionSummary;
+  readonly canvasTool?: InkTool;
+  readonly onCanvasToolChange?: (tool: InkTool) => void;
+  readonly vaultForbiddenTokens?: readonly string[];
   readonly onCommitStroke: (stroke: InkStroke) => void;
   readonly onUndoStroke: (strokeId?: string) => void;
   readonly onPointerMove: (x: number, y: number) => void;
@@ -168,6 +177,9 @@ export function RoomMediaPanel({
   blindLocalDraft,
   isInkLocked,
   pageSummary,
+  canvasTool,
+  onCanvasToolChange,
+  vaultForbiddenTokens,
   onCommitStroke,
   onUndoStroke,
   onPointerMove,
@@ -179,6 +191,8 @@ export function RoomMediaPanel({
   onEndBlindRound,
   onUpdatePageSummary,
 }: RoomMediaPanelProps) {
+  const [vaultSaveStatus, setVaultSaveStatus] = useState<string | null>(null);
+  const [savingToVault, setSavingToVault] = useState(false);
   const [blocked, setBlocked] = useState<Set<string>>(new Set());
   const reportPlayback = useCallback((id: string, denied: boolean) => {
     setBlocked((prev) => {
@@ -215,6 +229,14 @@ export function RoomMediaPanel({
   }, [blindRound]);
 
   const remoteEntries = Object.entries(remoteStreams);
+
+  useEffect(() => {
+    if (deck.length > 0 && typeof navigator !== 'undefined' && navigator.onLine) {
+      // Warm lazy PDF preview & exporter chunks so students can still export PDF if offline.
+      void import('../export/PdfPreviewModal').catch(() => undefined);
+      void import('@platform-lounge/export').catch(() => undefined);
+    }
+  }, [deck.length]);
 
   const handleUnlockAudio = () => {
     document.querySelectorAll<HTMLAudioElement>('audio[data-remote-peer]').forEach((el) => {
@@ -501,6 +523,8 @@ export function RoomMediaPanel({
             authorPeerId={activePeerId}
             mode="room"
             inkLocked={isInkLocked}
+            tool={canvasTool}
+            onToolChange={onCanvasToolChange}
             blindPinDraftPoint={
               isInkLocked && blindLocalDraft.lockedStatus === 'thinking'
                 ? (blindLocalDraft.pin ?? null)
@@ -520,6 +544,53 @@ export function RoomMediaPanel({
             onPointerClear={onPointerClear}
           />
 
+          <div className="action-row" style={{ marginBottom: '0.75rem' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              disabled={savingToVault || !deck.some((p) => p.image !== null)}
+              onClick={() => {
+                setSavingToVault(true);
+                setVaultSaveStatus(null);
+                const record = buildSanitizedVaultDeck({
+                  pages: deck,
+                  forbiddenTokens: vaultForbiddenTokens,
+                });
+                if (!record) {
+                  setSavingToVault(false);
+                  setVaultSaveStatus('No approved pages ready to save yet.');
+                  return;
+                }
+                void getStudyVault()
+                  .saveDeck(record)
+                  .then(() => {
+                    setVaultSaveStatus(
+                      `Saved ${record.pageCount} ${record.pageCount === 1 ? 'page' : 'pages'} to this device's offline vault (names, room code & raw guesses excluded).`
+                    );
+                  })
+                  .catch(() => {
+                    setVaultSaveStatus('Could not save deck to local browser storage.');
+                  })
+                  .finally(() => {
+                    setSavingToVault(false);
+                  });
+              }}
+              data-testid="save-deck-vault-button"
+            >
+              {savingToVault ? 'Saving locally…' : 'Save deck to this device'}
+            </button>
+          </div>
+
+          {vaultSaveStatus && (
+            <p
+              className="feedback feedback-success"
+              role="status"
+              data-testid="vault-save-feedback"
+            >
+              {vaultSaveStatus}
+            </p>
+          )}
+
           <BlindPinPanel
             isHost={isHost}
             activePeerId={activePeerId}
@@ -537,10 +608,12 @@ export function RoomMediaPanel({
           />
 
           {pdfPreviewOpen && (
-            <PdfPreviewModal
-              pages={deck}
-              onClose={() => setPdfPreviewOpen(false)}
-            />
+            <Suspense fallback={<p className="muted-text">Loading offline PDF exporter…</p>}>
+              <PdfPreviewModal
+                pages={deck}
+                onClose={() => setPdfPreviewOpen(false)}
+              />
+            </Suspense>
           )}
         </>
       )}

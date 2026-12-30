@@ -30,6 +30,8 @@ export interface StudyCanvasProps {
   readonly blindPinDraftPoint?: Point2D | null;
   readonly onPlaceBlindPin?: (pt: Point2D) => void;
   readonly revealedPins?: readonly RevealedPinMarker[];
+  readonly tool?: InkTool;
+  readonly onToolChange?: (tool: InkTool) => void;
   readonly onCommitStroke: (stroke: InkStroke) => void;
   readonly onUndo: (strokeId?: string) => void;
   readonly onPointerMove: (x: number, y: number) => void;
@@ -72,12 +74,25 @@ export function StudyCanvas({
   blindPinDraftPoint = null,
   onPlaceBlindPin,
   revealedPins = [],
+  tool: controlledTool,
+  onToolChange,
   onCommitStroke,
   onUndo,
   onPointerMove,
   onPointerClear,
 }: StudyCanvasProps) {
-  const [tool, setTool] = useState<InkTool>('pen');
+  const [internalTool, setInternalTool] = useState<InkTool>('pen');
+  const tool = controlledTool ?? internalTool;
+  const setTool = useCallback(
+    (next: InkTool) => {
+      if (onToolChange) {
+        onToolChange(next);
+      } else {
+        setInternalTool(next);
+      }
+    },
+    [onToolChange]
+  );
   const [color, setColor] = useState<string>(COLOR_SWATCHES[0].value);
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });

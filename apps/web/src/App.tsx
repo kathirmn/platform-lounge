@@ -1,8 +1,6 @@
-import { HangoutWorkspace } from './hangout/HangoutWorkspace';
-import type { RoomMode } from '@platform-lounge/protocol';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { pilotReport } from './room/pilot';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { InkTool } from '@platform-lounge/ink';
 import {
   createSyntheticInviteUrl,
   parseInviteUrl,
@@ -11,21 +9,24 @@ import {
   type ParsedInvite,
   type PeerInfo,
   type PeerRole,
+  type RoomMode,
 } from '@platform-lounge/protocol';
 import { CompanionPeerConnection } from '@platform-lounge/rtc';
-import { CompanionView } from './companion/CompanionView';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
+import { EMPTY_DRAFTS, dropUnreviewedPhoneDrafts, receiveDraft, type DraftState } from './deck/draftTray';
+import { LiveDeskPanel } from './desk-camera/LiveDeskPanel';
 import { copyTextWithFallback } from './lib/clipboard';
 import { detectInAppBrowser } from './lib/inAppBrowser';
+import { useInstallPrompt } from './pwa/useInstallPrompt';
 import {
   OwnerCompanionPanel,
   type ActiveCompanionHandle,
 } from './room/OwnerCompanionPanel';
-import { EMPTY_DRAFTS, dropUnreviewedPhoneDrafts, receiveDraft, type DraftState } from './deck/draftTray';
-import { LiveDeskPanel } from './desk-camera/LiveDeskPanel';
+import { pilotReport } from './room/pilot';
 import { RelayStatus } from './room/RelayStatus';
-import { RouteBadge } from './room/RouteBadge';
 import { RoomMediaPanel } from './room/RoomMediaPanel';
+import { RouteBadge } from './room/RouteBadge';
+import { useRoomShortcuts } from './room/useRoomShortcuts';
 import { useStudyRoomRtc } from './room/useStudyRoomRtc';
 import {
   ApiError,
@@ -34,6 +35,14 @@ import {
   exchangeInvite,
   type ConnectionState,
 } from './signaling/client';
+import { VaultSection } from './vault/VaultSection';
+
+const CompanionView = lazy(() =>
+  import('./companion/CompanionView').then((m) => ({ default: m.CompanionView }))
+);
+const HangoutWorkspace = lazy(() =>
+  import('./hangout/HangoutWorkspace').then((m) => ({ default: m.HangoutWorkspace }))
+);
 
 interface AppProps {
   /** Optional User-Agent override for deterministic unit testing. */
@@ -169,9 +178,54 @@ export function App({ userAgentOverride }: AppProps) {
     clientRef,
   });
 
-  const { handleTurnMessage, stopLiveDesk } = rtc;
+  const [canvasTool, setCanvasTool] = useState<InkTool>('pen');
+  const { canInstall, promptInstall, dismissInstall } = useInstallPrompt();
+
+  const { handleTurnMessage, stopLiveDesk, deck: rtcDeck, viewedPageId: rtcViewedPageId, selectPage: rtcSelectPage, toggleMic: rtcToggleMic, undoLocalStroke: rtcUndoLocalStroke } = rtc;
   const phoneLiveRef = useRef(false);
   phoneLiveRef.current = rtc.liveDesk?.source === 'phone';
+
+  const stepDeckPage = useCallback(
+    (delta: -1 | 1) => {
+      if (rtcDeck.length < 2) return;
+      const idx = Math.max(
+        0,
+        rtcDeck.findIndex((page) => page.pageId === rtcViewedPageId)
+      );
+      const next = rtcDeck[idx + delta];
+      if (next) {
+        rtcSelectPage(next.pageId);
+      }
+    },
+    [rtcDeck, rtcSelectPage, rtcViewedPageId]
+  );
+
+  useRoomShortcuts({
+    enabled: Boolean(activeSession),
+    isStudyMode: mode === 'study',
+    isInkLocked: rtc.isInkLocked,
+    onToggleMic: () => {
+      void rtcToggleMic();
+    },
+    onSelectTool: setCanvasTool,
+    onUndo: () => {
+      rtcUndoLocalStroke();
+    },
+    onStepPage: stepDeckPage,
+  });
+
+  const vaultForbiddenTokens = useMemo(() => {
+    if (!activeSession) return [];
+    const tokens = [
+      activeSession.roomCode,
+      activeSession.nickname,
+      activeSession.sessionToken,
+      ...peers.map((peer) => peer.nickname),
+    ];
+    const hashPart = activeSession.inviteUrl?.split('#')[1];
+    if (hashPart) tokens.push(hashPart);
+    return tokens;
+  }, [activeSession, peers]);
 
   useEffect(() => {
     incomingSignalRef.current = rtc.handleIncomingSignal;
@@ -575,7 +629,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 7A</span>
+          <span className="phase-pill">Phase 7B</span>
         </div>
       </header>
 
@@ -599,11 +653,19 @@ export function App({ userAgentOverride }: AppProps) {
         )}
 
         {isPairPath ? (
-          <CompanionView
-            currentHref={locationState.href}
-            currentOrigin={locationState.origin}
-            onExit={handleBackToLanding}
-          />
+          <Suspense
+            fallback={
+              <section className="card">
+                <p className="muted-text">Loading companion camera…</p>
+              </section>
+            }
+          >
+            <CompanionView
+              currentHref={locationState.href}
+              currentOrigin={locationState.origin}
+              onExit={handleBackToLanding}
+            />
+          </Suspense>
         ) : activeSession ? (
           <section
             className="card"
@@ -718,10 +780,28 @@ export function App({ userAgentOverride }: AppProps) {
               </div>
             )}
 
-            {mode === 'hangout' && <HangoutWorkspace
-              me={activeSession.peerId} peers={peers} links={rtc.links} states={rtc.peerStates}
-              routes={rtc.routes} muted={rtc.isMuted} presenter={presenter} claim={claim}
-              connected={connectionState === 'connected'} onFace={setFaceVideoActive} />}
+            {mode === 'hangout' && (
+              <Suspense
+                fallback={
+                  <section className="card">
+                    <p className="muted-text">Loading hangout lounge…</p>
+                  </section>
+                }
+              >
+                <HangoutWorkspace
+                  me={activeSession.peerId}
+                  peers={peers}
+                  links={rtc.links}
+                  states={rtc.peerStates}
+                  routes={rtc.routes}
+                  muted={rtc.isMuted}
+                  presenter={presenter}
+                  claim={claim}
+                  connected={connectionState === 'connected'}
+                  onFace={setFaceVideoActive}
+                />
+              </Suspense>
+            )}
             <RoomMediaPanel voiceOnly={mode === 'hangout'}
               activePeerId={activeSession.peerId}
               isHost={activeSession.role === 'host'}
@@ -758,6 +838,9 @@ export function App({ userAgentOverride }: AppProps) {
               blindLocalDraft={rtc.blindLocalDraft}
               isInkLocked={rtc.isInkLocked}
               pageSummary={rtc.pageSummary}
+              canvasTool={canvasTool}
+              onCanvasToolChange={setCanvasTool}
+              vaultForbiddenTokens={vaultForbiddenTokens}
               onCommitStroke={rtc.commitLocalStroke}
               onUndoStroke={rtc.undoLocalStroke}
               onPointerMove={rtc.sendLocalPointer}
@@ -901,84 +984,114 @@ export function App({ userAgentOverride }: AppProps) {
             </div>
           </section>
         ) : !isRoomPath ? (
-          <section className="card" aria-labelledby="landing-heading" data-testid="landing-view">
-            <p className="eyebrow">Study Mode · 2–4 students</p>
-            <h1 id="landing-heading" className="hero-title">
-              Open a study room from a shared link
-            </h1>
-            <p className="lead-text">
-              Platform Lounge keeps study sessions lightweight and private. Camera and microphone
-              stay off at entry, and nothing is requested on page load.
-            </p>
-
-            <div className="status-callout" role="status">
-              Invite up to three classmates. Talk over direct WebRTC audio and share approved
-              pages with each friend. Your phone preview stays private.
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="host-nickname" className="field-label">
-                Your display name
-              </label>
-              <input
-                id="host-nickname"
-                type="text"
-                className="text-input"
-                maxLength={32}
-                value={hostNickname}
-                onChange={(e) => setHostNickname(e.target.value)}
-                placeholder="Host"
-                data-testid="host-nickname-input"
-              />
-            </div>
-
-            {actionError && (
-              <div className="feedback feedback-error" role="alert" data-testid="action-error">
-                {actionError}
+          <>
+            {canInstall && (
+              <div className="install-bar" role="region" aria-label="Install app" data-testid="install-app-banner">
+                <p className="install-bar-text">
+                  Install Platform Lounge for faster offline access to your saved study decks.
+                </p>
+                <div className="action-row">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-compact"
+                    onClick={() => {
+                      void promptInstall();
+                    }}
+                    data-testid="install-app-button"
+                  >
+                    Install app
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-compact"
+                    onClick={dismissInstall}
+                    data-testid="dismiss-install-button"
+                  >
+                    Not now
+                  </button>
+                </div>
               </div>
             )}
+            <section className="card" aria-labelledby="landing-heading" data-testid="landing-view">
+              <p className="eyebrow">Study Mode · 2–4 students</p>
+              <h1 id="landing-heading" className="hero-title">
+                Open a study room from a shared link
+              </h1>
+              <p className="lead-text">
+                Platform Lounge keeps study sessions lightweight and private. Camera and microphone
+                stay off at entry, and nothing is requested on page load.
+              </p>
 
-            <div className="action-stack">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busyAction !== null}
-                onClick={() => {
-                  void handleStartStudyRoom();
-                }}
-                data-testid="start-room-button"
-              >
-                {busyAction === 'create' ? 'Starting room…' : 'Start study room'}
-              </button>
-              <button className="btn btn-secondary" disabled={!!busyAction}
-                onClick={() => void handleStartStudyRoom('hangout')} data-testid="start-hangout-button">
-                Start hangout lounge
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleOpenSyntheticPreview}
-                data-testid="preview-invite-action"
-              >
-                Preview guest invite link
-              </button>
-            </div>
+              <div className="status-callout" role="status">
+                Invite up to three classmates. Talk over direct WebRTC audio and share approved
+                pages with each friend. Your phone preview stays private.
+              </div>
 
-            <div className="privacy-grid" aria-label="Privacy defaults">
-              <div className="privacy-item">
-                <h2>No startup permissions</h2>
-                <p>Opening a link never prompts for your microphone or camera.</p>
+              <div className="field-group">
+                <label htmlFor="host-nickname" className="field-label">
+                  Your display name
+                </label>
+                <input
+                  id="host-nickname"
+                  type="text"
+                  className="text-input"
+                  maxLength={32}
+                  value={hostNickname}
+                  onChange={(e) => setHostNickname(e.target.value)}
+                  placeholder="Host"
+                  data-testid="host-nickname-input"
+                />
               </div>
-              <div className="privacy-item">
-                <h2>Fragment-only secrets</h2>
-                <p>Invite tokens stay in the URL #fragment and are scrubbed after join.</p>
+
+              {actionError && (
+                <div className="feedback feedback-error" role="alert" data-testid="action-error">
+                  {actionError}
+                </div>
+              )}
+
+              <div className="action-stack">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    void handleStartStudyRoom();
+                  }}
+                  data-testid="start-room-button"
+                >
+                  {busyAction === 'create' ? 'Starting room…' : 'Start study room'}
+                </button>
+                <button className="btn btn-secondary" disabled={!!busyAction}
+                  onClick={() => void handleStartStudyRoom('hangout')} data-testid="start-hangout-button">
+                  Start hangout lounge
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleOpenSyntheticPreview}
+                  data-testid="preview-invite-action"
+                >
+                  Preview guest invite link
+                </button>
               </div>
-              <div className="privacy-item">
-                <h2>No server storage</h2>
-                <p>Calls and shared study pages are never stored or recorded in the cloud.</p>
+
+              <div className="privacy-grid" aria-label="Privacy defaults">
+                <div className="privacy-item">
+                  <h2>No startup permissions</h2>
+                  <p>Opening a link never prompts for your microphone or camera.</p>
+                </div>
+                <div className="privacy-item">
+                  <h2>Fragment-only secrets</h2>
+                  <p>Invite tokens stay in the URL #fragment and are scrubbed after join.</p>
+                </div>
+                <div className="privacy-item">
+                  <h2>No server storage</h2>
+                  <p>Calls and shared study pages are never stored or recorded in the cloud.</p>
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
+            <VaultSection />
+          </>
         ) : parsedInvite?.ok ? (
           <section
             className="card"
@@ -1164,6 +1277,23 @@ export function App({ userAgentOverride }: AppProps) {
                   load.
                 </li>
               </ul>
+              <div className="shortcut-help" data-testid="keyboard-shortcuts-help">
+                <h3 className="section-title">Keyboard shortcuts (in room)</h3>
+                <ul className="shortcut-list">
+                  <li>
+                    <kbd>M</kbd> Toggle microphone mute / unmute
+                  </li>
+                  <li>
+                    <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> Switch Study Canvas tool (Pointer / Pen / Highlighter)
+                  </li>
+                  <li>
+                    <kbd>Ctrl+Z</kbd> / <kbd>Cmd+Z</kbd> Undo latest stroke in Study Mode
+                  </li>
+                  <li>
+                    <kbd>←</kbd> / <kbd>→</kbd> Previous / Next page in a multi-page Study Deck
+                  </li>
+                </ul>
+              </div>
             </div>
           ) : (
             <p className="help-summary">

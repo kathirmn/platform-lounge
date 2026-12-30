@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  ExportPreviewMemoryManager,
-  buildLocalDeckPdf,
-  compositeApprovedPageWithInk,
-} from '@platform-lounge/export';
+import type { ExportPreviewMemoryManager } from '@platform-lounge/export';
 import type { DeckPageView } from '../room/useStudyRoomRtc';
 
 export interface PdfPreviewModalProps {
@@ -26,13 +22,21 @@ export function PdfPreviewModal({ pages, onClose }: PdfPreviewModalProps) {
 
   useEffect(() => {
     let cancelled = false;
-    const manager = new ExportPreviewMemoryManager();
-    memoryRef.current = manager;
     setBuilding(true);
     setError(null);
 
     void (async () => {
       try {
+        // Dynamic import keeps pdf-lib out of the initial app bundle.
+        const {
+          ExportPreviewMemoryManager: MemoryManagerCtor,
+          buildLocalDeckPdf,
+          compositeApprovedPageWithInk,
+        } = await import('@platform-lounge/export');
+        if (cancelled) return;
+        const manager = new MemoryManagerCtor();
+        memoryRef.current = manager;
+
         // Notes can change with every key press. Build once typing pauses.
         await new Promise((resolve) => setTimeout(resolve, 200));
         const sheets = [];
@@ -83,10 +87,8 @@ export function PdfPreviewModal({ pages, onClose }: PdfPreviewModalProps) {
 
     return () => {
       cancelled = true;
-      manager.revokeAll();
-      if (memoryRef.current === manager) {
-        memoryRef.current = null;
-      }
+      memoryRef.current?.revokeAll();
+      memoryRef.current = null;
     };
   }, [pages]);
 
