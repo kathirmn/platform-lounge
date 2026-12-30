@@ -92,4 +92,37 @@ describe('Phase 7B — Room Keyboard Shortcuts', () => {
     expect(dispatchRoomShortcut(keyEvent('z', { ctrlKey: true }), locked.handlers)).toBe(false);
     expect(dispatchRoomShortcut(keyEvent('m'), locked.handlers)).toBe(true);
   });
+
+  it('handles H Raise Hand and Space Push-to-Talk strictly when micGranted & muted outside inputs/buttons', () => {
+    const onPushToTalkChange = vi.fn();
+    const onToggleRaiseHand = vi.fn();
+    const { handlers } = makeHandlers({
+      isMuted: true,
+      micGranted: true,
+      onPushToTalkChange,
+      onToggleRaiseHand,
+    });
+
+    expect(dispatchRoomShortcut(keyEvent('h'), handlers)).toBe(true);
+    expect(onToggleRaiseHand).toHaveBeenCalledTimes(1);
+
+    // Space hold while muted & micGranted triggers PTT.
+    expect(dispatchRoomShortcut({ ...keyEvent(' '), code: 'Space', repeat: false }, handlers)).toBe(true);
+    expect(onPushToTalkChange).toHaveBeenCalledWith(true);
+
+    // Ignored when mic permission was NOT granted yet (never triggers stray getUserMedia).
+    const noPerm = makeHandlers({
+      isMuted: true,
+      micGranted: false,
+      onPushToTalkChange: vi.fn(),
+    });
+    expect(dispatchRoomShortcut({ ...keyEvent(' '), code: 'Space' }, noPerm.handlers)).toBe(false);
+
+    // Ignored inside inputs and buttons.
+    const input = document.createElement('input');
+    const button = document.createElement('button');
+    expect(dispatchRoomShortcut({ ...keyEvent(' ', { target: input }), code: 'Space' }, handlers)).toBe(false);
+    expect(dispatchRoomShortcut({ ...keyEvent(' ', { target: button }), code: 'Space' }, handlers)).toBe(false);
+    expect(dispatchRoomShortcut(keyEvent('h', { target: input }), handlers)).toBe(false);
+  });
 });

@@ -47,16 +47,20 @@ const PdfPreviewModal = lazy(() =>
 
 interface RemoteAudioElementProps {
   readonly peerId: string;
+  readonly nickname: string;
   readonly stream: MediaStream;
   readonly report: (peerId: string, blocked: boolean) => void;
 }
 
 function RemoteAudioElement({
   peerId,
+  nickname,
   stream,
   report,
 }: RemoteAudioElementProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [volume, setVolume] = useState(1);
+  const [localMuted, setLocalMuted] = useState(false);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -76,14 +80,50 @@ function RemoteAudioElement({
     };
   }, [stream, peerId, report]);
 
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.volume = localMuted ? 0 : volume;
+    el.muted = localMuted;
+  }, [volume, localMuted]);
+
   return (
-    <audio
-      ref={audioRef}
-      data-remote-peer={peerId}
-      autoPlay
-      playsInline
-      data-testid={`remote-audio-${peerId}`}
-    />
+    <div className="peer-audio-control" data-testid={`peer-audio-control-${peerId}`}>
+      <audio
+        ref={audioRef}
+        data-remote-peer={peerId}
+        autoPlay
+        playsInline
+        data-testid={`remote-audio-${peerId}`}
+      />
+      <span className="peer-audio-name">{nickname}</span>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={5}
+        value={localMuted ? 0 : Math.round(volume * 100)}
+        aria-label={`Volume for ${nickname}`}
+        onChange={(e) => {
+          const next = Number(e.target.value) / 100;
+          setVolume(next);
+          if (next > 0 && localMuted) setLocalMuted(false);
+        }}
+        data-testid="peer-volume-slider"
+      />
+      <span className="muted-text" style={{ minWidth: '2.6rem', fontSize: '0.8rem' }}>
+        {localMuted ? '0%' : `${Math.round(volume * 100)}%`}
+      </span>
+      <button
+        type="button"
+        className="btn btn-secondary btn-compact"
+        aria-pressed={localMuted}
+        onClick={() => setLocalMuted((prev) => !prev)}
+        data-testid="peer-local-mute"
+      >
+        {localMuted ? 'Unmute local' : 'Mute local'}
+      </button>
+    </div>
   );
 }
 
@@ -96,6 +136,10 @@ interface RoomMediaPanelProps {
   readonly isMuted: boolean;
   readonly micGranted: boolean;
   readonly micError: string | null;
+  readonly pushToTalkActive?: boolean;
+  readonly audioInputDevices?: readonly { readonly deviceId: string; readonly label: string }[];
+  readonly selectedMicId?: string;
+  readonly onSelectAudioInput?: (deviceId: string) => void;
   readonly hasOpenDataChannel: boolean;
   readonly remoteStreams: Record<string, MediaStream>;
   readonly onToggleMic: () => void;
@@ -153,6 +197,10 @@ export function RoomMediaPanel({
   isMuted,
   micGranted,
   micError,
+  pushToTalkActive = false,
+  audioInputDevices = [],
+  selectedMicId = '',
+  onSelectAudioInput,
   hasOpenDataChannel,
   remoteStreams,
   onToggleMic,
@@ -393,11 +441,38 @@ export function RoomMediaPanel({
           </button>
 
           <span
-            className={`badge ${isMuted ? 'badge-neutral' : 'badge-success'}`}
+            className={`badge ${isMuted && !pushToTalkActive ? 'badge-neutral' : 'badge-success'}`}
             data-testid="mic-state-badge"
           >
-            {isMuted ? 'Mic muted' : 'Mic live'}
+            {pushToTalkActive ? 'Push-to-talk live' : isMuted ? 'Mic muted' : 'Mic live'}
           </span>
+
+          {pushToTalkActive && (
+            <span className="badge badge-primary" role="status" data-testid="ptt-active-badge">
+              Push-to-talk active
+            </span>
+          )}
+
+          {micGranted && audioInputDevices.length > 0 && onSelectAudioInput && (
+            <label className="mic-select-label">
+              <span className="muted-text" style={{ fontSize: '0.8rem' }}>
+                Mic:
+              </span>
+              <select
+                className="mic-select"
+                aria-label="Microphone input"
+                value={selectedMicId}
+                onChange={(e) => onSelectAudioInput(e.target.value)}
+                data-testid="mic-device-select"
+              >
+                {audioInputDevices.map((dev) => (
+                  <option key={dev.deviceId} value={dev.deviceId}>
+                    {dev.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           {blocked.size > 0 && (
             <button
@@ -421,14 +496,18 @@ export function RoomMediaPanel({
           Remote audio tracks: {remoteEntries.length}
         </div>
 
-        {remoteEntries.map(([peerId, stream]) => (
-          <RemoteAudioElement
-            key={peerId}
-            peerId={peerId}
-            stream={stream}
-            report={reportPlayback}
-          />
-        ))}
+        {remoteEntries.map(([peerId, stream]) => {
+          const peerName = peers.find((p) => p.peerId === peerId)?.nickname ?? 'Classmate';
+          return (
+            <RemoteAudioElement
+              key={peerId}
+              peerId={peerId}
+              nickname={peerName}
+              stream={stream}
+              report={reportPlayback}
+            />
+          );
+        })}
       </section>
 
       {!voiceOnly && <>

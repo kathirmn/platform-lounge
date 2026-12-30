@@ -95,5 +95,6 @@ export {
   type ZoomRange,
 } from './companion.js';
 
-export type { RoomMode } from './signaling.js';
+export type { RoomMode, ServerKickedMessage } from './signaling.js';
 export * from './hangout.js';
+export * from './timer.js';

@@ -106,6 +106,8 @@ export type RoomMode = 'study' | 'hangout';
 
 export type ClientSignalingMessage =
   | { v: 1; type: 'room-mode-set'; roomCode: string; mode: RoomMode }
+  | { v: 1; type: 'room-lock-set'; roomCode: string; locked: boolean }
+  | { v: 1; type: 'peer-kick'; roomCode: string; targetPeerId: string }
   | { v: 1; type: 'stage-set'; roomCode: string; active: boolean }
   | RelayPolicyMessage
   | ClientTurnFallbackRequestMessage
@@ -120,6 +122,8 @@ export type ClientSignalingMessage =
 
 export type SignalingErrorCode =
   | 'host_only'
+  | 'unauthorized_host_action'
+  | 'room_locked'
   | 'binary_not_allowed'
   | 'frame_too_large'
   | 'invalid_json'
@@ -156,10 +160,18 @@ export interface ServerAuthenticatedMessage {
 export interface ServerPresenceMessage {
   readonly presenter?: string | null;
   readonly mode?: RoomMode;
+  readonly locked?: boolean;
   readonly v: typeof PROTOCOL_VERSION;
   readonly type: 'presence';
   readonly roomCode: string;
   readonly peers: readonly PeerInfo[];
+}
+
+export interface ServerKickedMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'kicked';
+  readonly roomCode: string;
+  readonly reason: string;
 }
 
 export interface ServerOfferMessage {
@@ -274,6 +286,7 @@ export type ServerSignalingMessage =
   | ServerTurnDeniedMessage
   | ServerAuthenticatedMessage
   | ServerPresenceMessage
+  | ServerKickedMessage
   | ServerOfferMessage
   | ServerAnswerMessage
   | ServerIceMessage
@@ -337,6 +350,8 @@ const FORBIDDEN_TYPES = new Set([
   'media',
   'blob',
   'chunk',
+  'study-timer',
+  'raise-hand',
 ]);
 
 const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> = {
@@ -346,6 +361,8 @@ const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> 
   ice: new Set(['v', 'type', 'roomCode', 'to', 'candidate']),
   leave: new Set(['v', 'type', 'roomCode']),
   'room-mode-set': new Set(['v','type','roomCode','mode']),
+  'room-lock-set': new Set(['v', 'type', 'roomCode', 'locked']),
+  'peer-kick': new Set(['v', 'type', 'roomCode', 'targetPeerId']),
   'stage-set': new Set(['v','type','roomCode','active']),
   'relay-policy': new Set(['v', 'type', 'roomCode', 'policy']),
   'wake-probe': new Set(['v', 'type', 'roomCode']),
@@ -468,6 +485,8 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
     parsed.type !== 'ice' &&
     parsed.type !== 'leave' &&
     parsed.type !== 'room-mode-set' &&
+    parsed.type !== 'room-lock-set' &&
+    parsed.type !== 'peer-kick' &&
     parsed.type !== 'stage-set' &&
     parsed.type !== 'relay-policy' &&
     parsed.type !== 'wake-probe' &&
@@ -545,6 +564,19 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
         return { ok: false, code: 'invalid_field', message: 'Unknown room mode.' };
       }
       return { ok: true, message: { v: 1, type: 'room-mode-set', roomCode, mode: parsed.mode } };
+    case 'room-lock-set':
+      if (typeof parsed.locked !== 'boolean') {
+        return { ok: false, code: 'invalid_field', message: 'Invalid room lock flag.' };
+      }
+      return { ok: true, message: { v: 1, type: 'room-lock-set', roomCode, locked: parsed.locked } };
+    case 'peer-kick':
+      if (!isValidPeerId(parsed.targetPeerId)) {
+        return { ok: false, code: 'invalid_field', message: 'Invalid target peer identifier.' };
+      }
+      return {
+        ok: true,
+        message: { v: 1, type: 'peer-kick', roomCode, targetPeerId: parsed.targetPeerId },
+      };
     case 'stage-set':
       if (typeof parsed.active !== 'boolean') {
         return { ok: false, code: 'invalid_field', message: 'Invalid stage request.' };
@@ -759,6 +791,7 @@ export function parseServerSignalingMessage(raw: string): ServerSignalingMessage
         ? parsed as unknown as RelayPolicyMessage : null;
     case 'authenticated':
     case 'presence':
+    case 'kicked':
     case 'offer':
     case 'answer':
     case 'ice':

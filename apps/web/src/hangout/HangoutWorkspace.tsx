@@ -13,6 +13,8 @@ interface Props {
   muted: boolean;
   presenter: string | null;
   connected: boolean;
+  speakingByPeer?: Readonly<Record<string, boolean>>;
+  raisedHands?: Readonly<Record<string, boolean>>;
   claim(active: boolean): boolean;
   onFace(active: boolean): void;
 }
@@ -35,7 +37,7 @@ function Playback({ stream, audio = false }: { stream: MediaStream; audio?: bool
   </>;
 }
 
-export function HangoutWorkspace({ me, peers, links, states, routes, muted, presenter, claim, connected, onFace }: Props) {
+export function HangoutWorkspace({ me, peers, links, states, routes, muted, presenter, speakingByPeer = {}, raisedHands = {}, claim, connected, onFace }: Props) {
   const [store] = useState(() => new SquadStore());
   const [, refresh] = useReducer(n => n + 1, 0);
   const [draft, setDraft] = useState('');
@@ -204,9 +206,13 @@ export function HangoutWorkspace({ me, peers, links, states, routes, muted, pres
         const self = p.peerId === me;
         const link = links.get(p.peerId)?.hangout;
         const video = self ? face : link?.remote.face && link.stream('face');
-        return <article key={p.peerId} data-testid="face-tile">
+        const speaking = Boolean(speakingByPeer[p.peerId]);
+        const handRaised = Boolean(raisedHands[p.peerId]);
+        return <article key={p.peerId} data-testid="face-tile" className={speaking ? 'speaking-active' : undefined}>
           {video ? <Playback stream={video}/> : <b>{p.nickname.slice(0,2).toUpperCase()}</b>}
           <footer>{p.nickname} · {(self ? muted : link?.remote.muted ?? true) ? 'Muted' : 'Mic on'}
+            {speaking && <> · <span className="badge badge-success">Speaking</span></>}
+            {handRaised && <> · <span className="badge badge-warning" data-testid="hangout-hand-badge">Hand raised</span></>}
             {!self && <> · <RouteBadge route={routes[p.peerId]}/></>}</footer>
         </article>;
       })}

@@ -28,7 +28,19 @@ import {
   type StrokeCommitMessage,
   type StrokeUndoMessage,
 } from '@platform-lounge/ink';
-import { MAX_ROOM_PARTICIPANTS, type PeerInfo, type ServerSignalingMessage } from '@platform-lounge/protocol';
+import {
+  MAX_ROOM_PARTICIPANTS,
+  STUDY_TIMER_PROTOCOL_VERSION,
+  createIdleTimerState,
+  parseStudyControlMessage,
+  pauseTimerState,
+  resetTimerState,
+  shouldAcceptTimerState,
+  startTimerState,
+  type PeerInfo,
+  type ServerSignalingMessage,
+  type StudyTimerState,
+} from '@platform-lounge/protocol';
 import {
   allLocal,
   DeliveryLedger,
@@ -198,6 +210,19 @@ export function useStudyRoomRtc({
   const [isMuted, setIsMuted] = useState(true);
   const [micGranted, setMicGranted] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
+  const [localAudioStream, setLocalAudioStream] = useState<MediaStream | null>(null);
+  const [pushToTalkActive, setPushToTalkActive] = useState(false);
+  const pushToTalkRef = useRef(false);
+  const [audioInputDevices, setAudioInputDevices] = useState<
+    readonly { readonly deviceId: string; readonly label: string }[]
+  >([]);
+  const [selectedMicId, setSelectedMicId] = useState('');
+
+  const [studyTimer, setStudyTimer] = useState<StudyTimerState>(() => createIdleTimerState());
+  const studyTimerRef = useRef<StudyTimerState>(studyTimer);
+  const [raisedHands, setRaisedHands] = useState<Record<string, boolean>>({});
+  const raisedHandsRef = useRef<Record<string, boolean>>({});
+  const raiseHandSeqRef = useRef(0);
 
   const [peerStates, setPeerStates] = useState<Record<string, PeerConnectionState>>({});
   const [channelOpenByPeer, setChannelOpenByPeer] = useState<Record<string, boolean>>({});
@@ -823,6 +848,29 @@ export function useStudyRoomRtc({
         broadcasterRef.current?.addLink(peerId, link);
         sendLiveState(peerId);
       }
+      // Sync current P2P study timer (from host) and local raised hand state to newly connected peer.
+      const ch = inkChannelsRef.current.get(peerId);
+      if (ch && ch.readyState === 'open') {
+        if (isHostRef.current && studyTimerRef.current.seq > 0) {
+          ch.send(
+            JSON.stringify({
+              v: STUDY_TIMER_PROTOCOL_VERSION,
+              type: 'study-timer',
+              state: studyTimerRef.current,
+            })
+          );
+        }
+        if (raisedHandsRef.current[me]) {
+          ch.send(
+            JSON.stringify({
+              v: STUDY_TIMER_PROTOCOL_VERSION,
+              type: 'raise-hand',
+              raised: true,
+              seq: raiseHandSeqRef.current,
+            })
+          );
+        }
+      }
     },
     [sendDeckState, sendFocus, sendInk, sendLiveState]
   );
@@ -837,6 +885,24 @@ export function useStudyRoomRtc({
         if (event.data === 'nonlocal' || event.data.startsWith('local:')) {
           const matches = event.data === 'local:' + [...peersMapRef.current.keys()].sort().join(',');
           setVotes((prev) => ({ ...prev, [remotePeerId]: matches ? performance.now() + 5000 : 0 }));
+          return;
+        }
+        const control = parseStudyControlMessage(event.data);
+        if (control) {
+          if (control.type === 'study-timer') {
+            if (
+              remotePeerId === hostIdRef.current &&
+              shouldAcceptTimerState(studyTimerRef.current, control.state)
+            ) {
+              studyTimerRef.current = control.state;
+              setStudyTimer(control.state);
+            }
+          } else if (control.type === 'raise-hand') {
+            const next = { ...raisedHandsRef.current, [remotePeerId]: control.raised };
+            if (!control.raised) delete next[remotePeerId];
+            raisedHandsRef.current = next;
+            setRaisedHands(next);
+          }
           return;
         }
         handleInkMessage(remotePeerId, event.data);
@@ -1042,9 +1108,20 @@ export function useStudyRoomRtc({
     if (!activePeerId) {
       releaseSession();
       isMutedRef.current = true;
+      pushToTalkRef.current = false;
+      setPushToTalkActive(false);
       setIsMuted(true);
       setMicGranted(false);
       setMicError(null);
+      setLocalAudioStream(null);
+      setAudioInputDevices([]);
+      setSelectedMicId('');
+      const idleTimer = createIdleTimerState();
+      studyTimerRef.current = idleTimer;
+      setStudyTimer(idleTimer);
+      raisedHandsRef.current = {};
+      setRaisedHands({});
+      raiseHandSeqRef.current = 0;
       setOutboundTransfers([]);
       setTransferError(null);
       setDeck([]);
@@ -1061,6 +1138,12 @@ export function useStudyRoomRtc({
     for (const peerId of [...connectionsRef.current.keys()]) {
       if (remoteIds.has(peerId)) continue;
       for (const page of deckRef.current.list()) page.blind.markPeerDisconnected(peerId);
+      if (raisedHandsRef.current[peerId]) {
+        const nextHands = { ...raisedHandsRef.current };
+        delete nextHands[peerId];
+        raisedHandsRef.current = nextHands;
+        setRaisedHands(nextHands);
+      }
       closePeer(peerId);
       refresh();
     }
@@ -1179,13 +1262,33 @@ export function useStudyRoomRtc({
         }
         localAudioTrackRef.current = track;
         isMutedRef.current = false;
+        pushToTalkRef.current = false;
+        setPushToTalkActive(false);
         track.enabled = true;
         setMicGranted(true);
         setIsMuted(false);
+        setLocalAudioStream(new MediaStream([track]));
+        setSelectedMicId(track.getSettings?.().deviceId ?? '');
 
         for (const pc of connectionsRef.current.values()) {
           pc.setMuted(false);
           await pc.setLocalAudioTrack(track);
+        }
+
+        // Post-consent ONLY: enumerate available microphones after explicit user mic grant.
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const mics = devices
+              .filter((d) => d.kind === 'audioinput' && d.deviceId)
+              .map((d, idx) => ({
+                deviceId: d.deviceId,
+                label: d.label?.trim() || `Microphone ${idx + 1}`,
+              }));
+            setAudioInputDevices(mics);
+          } catch {
+            // Ignore enumerateDevices failure on restricted browsers.
+          }
         }
       } catch (err) {
         const name = err instanceof Error ? err.name : 'PermissionError';
@@ -1222,6 +1325,8 @@ export function useStudyRoomRtc({
 
     const nextMuted = !isMutedRef.current;
     isMutedRef.current = nextMuted;
+    pushToTalkRef.current = false;
+    setPushToTalkActive(false);
     localAudioTrackRef.current.enabled = !nextMuted;
     setIsMuted(nextMuted);
 
@@ -1229,6 +1334,140 @@ export function useStudyRoomRtc({
       pc.setMuted(nextMuted);
     }
   }, []);
+
+  /**
+   * Push-to-Talk: temporarily unmutes ONLY if mic permission was already granted and the user is muted.
+   * Never calls getUserMedia and never overrides explicit mute state on reconnect.
+   */
+  const setPushToTalk = useCallback((active: boolean) => {
+    const track = localAudioTrackRef.current;
+    if (!track) return;
+    if (active) {
+      if (!isMutedRef.current || pushToTalkRef.current) return;
+      pushToTalkRef.current = true;
+      setPushToTalkActive(true);
+      track.enabled = true;
+      for (const pc of connectionsRef.current.values()) {
+        pc.setMuted(false);
+      }
+    } else {
+      if (!pushToTalkRef.current) return;
+      pushToTalkRef.current = false;
+      setPushToTalkActive(false);
+      track.enabled = !isMutedRef.current;
+      for (const pc of connectionsRef.current.values()) {
+        pc.setMuted(isMutedRef.current);
+      }
+    }
+  }, []);
+
+  /**
+   * Post-consent microphone switcher: replaces the active audio track on all peer senders without renegotiation drops.
+   */
+  const selectAudioInput = useCallback(async (deviceId: string) => {
+    const currentTrack = localAudioTrackRef.current;
+    if (!currentTrack || !deviceId || !navigator.mediaDevices?.getUserMedia) return;
+    setMicError(null);
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            deviceId: { exact: deviceId },
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: { ideal: 1 },
+          },
+          video: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { deviceId: { ideal: deviceId } },
+          video: false,
+        });
+      }
+      const nextTrack = stream.getAudioTracks()[0] ?? null;
+      if (!nextTrack) return;
+      const shouldBeEnabled = !isMutedRef.current || pushToTalkRef.current;
+      nextTrack.enabled = shouldBeEnabled;
+      localAudioTrackRef.current = nextTrack;
+      setLocalAudioStream(new MediaStream([nextTrack]));
+      setSelectedMicId(nextTrack.getSettings?.().deviceId || deviceId);
+      for (const pc of connectionsRef.current.values()) {
+        await pc.setLocalAudioTrack(nextTrack);
+      }
+      currentTrack.stop();
+    } catch {
+      setMicError('Could not switch microphone input. Keeping the previous microphone.');
+    }
+  }, []);
+
+  const broadcastStudyControl = useCallback((payload: object) => {
+    const serialized = JSON.stringify(payload);
+    for (const ch of inkChannelsRef.current.values()) {
+      if (ch.readyState === 'open') {
+        ch.send(serialized);
+      }
+    }
+  }, []);
+
+  const publishTimerState = useCallback(
+    (next: StudyTimerState) => {
+      studyTimerRef.current = next;
+      setStudyTimer(next);
+      broadcastStudyControl({
+        v: STUDY_TIMER_PROTOCOL_VERSION,
+        type: 'study-timer',
+        state: next,
+      });
+    },
+    [broadcastStudyControl]
+  );
+
+  const selectTimerPreset = useCallback(
+    (durationMs: number, phaseLabel: string) => {
+      if (!isHostRef.current) return;
+      publishTimerState(resetTimerState(studyTimerRef.current, { durationMs, phaseLabel }));
+    },
+    [publishTimerState]
+  );
+
+  const startStudyTimer = useCallback(() => {
+    if (!isHostRef.current) return;
+    publishTimerState(startTimerState(studyTimerRef.current, Date.now()));
+  }, [publishTimerState]);
+
+  const pauseStudyTimer = useCallback(() => {
+    if (!isHostRef.current) return;
+    publishTimerState(pauseTimerState(studyTimerRef.current, Date.now()));
+  }, [publishTimerState]);
+
+  const resetStudyTimer = useCallback(() => {
+    if (!isHostRef.current) return;
+    publishTimerState(resetTimerState(studyTimerRef.current));
+  }, [publishTimerState]);
+
+  const toggleRaiseHand = useCallback(() => {
+    const me = activePeerIdRef.current;
+    if (!me) return;
+    const nextRaised = !raisedHandsRef.current[me];
+    const nextMap = { ...raisedHandsRef.current };
+    if (nextRaised) {
+      nextMap[me] = true;
+    } else {
+      delete nextMap[me];
+    }
+    raisedHandsRef.current = nextMap;
+    setRaisedHands(nextMap);
+    raiseHandSeqRef.current += 1;
+    broadcastStudyControl({
+      v: STUDY_TIMER_PROTOCOL_VERSION,
+      type: 'raise-hand',
+      raised: nextRaised,
+      seq: raiseHandSeqRef.current,
+    });
+  }, [broadcastStudyControl]);
 
   /** Adds approved pages to the deck or replaces retaken ones, then delivers each photo. */
   const publishPages = useCallback(
@@ -1613,6 +1852,13 @@ export function useStudyRoomRtc({
     isMuted,
     micGranted,
     micError,
+    localAudioStream,
+    pushToTalkActive,
+    audioInputDevices,
+    selectedMicId,
+    studyTimer,
+    raisedHands,
+    isHandRaised: activePeerId ? Boolean(raisedHands[activePeerId]) : false,
     overallRtcState,
     peerStates,
     releaseSession,
@@ -1648,6 +1894,13 @@ export function useStudyRoomRtc({
     setLiveDeskRotation,
     handleIncomingSignal,
     toggleMic,
+    setPushToTalk,
+    selectAudioInput,
+    selectTimerPreset,
+    startStudyTimer,
+    pauseStudyTimer,
+    resetStudyTimer,
+    toggleRaiseHand,
     publishPages,
     selectPage,
     movePage,

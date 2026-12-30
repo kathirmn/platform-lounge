@@ -38,6 +38,7 @@ import {
 
 export interface RoomMeta {
   readonly mode?: 'study' | 'hangout';
+  readonly locked?: boolean;
   readonly roomCode: string;
   readonly inviteHash: string;
   readonly hostId: string;
@@ -249,6 +250,7 @@ export class RoomDurableObject {
   private rebuildRosterFromSockets(): void {
     this.activePeers.clear();
     for (const ws of this.ctx.getWebSockets()) {
+      if (this.supersededSockets.has(ws)) continue;
       const attachment = readAttachment(ws);
       if (attachment?.authenticated && attachment.role !== 'companion') {
         this.activePeers.set(attachment.peerId, {
@@ -270,6 +272,7 @@ export class RoomDurableObject {
       attachment: Extract<SocketAttachment, { authenticated: true }>;
     }> = [];
     for (const ws of this.ctx.getWebSockets()) {
+      if (this.supersededSockets.has(ws)) continue;
       const attachment = readAttachment(ws);
       if (attachment?.authenticated) {
         result.push({ ws, attachment });
@@ -298,7 +301,9 @@ export class RoomDurableObject {
   }
 
   private async broadcastPresence(roomCode: string) {
-    const mode = (await this.ctx.storage.get<RoomMeta>(META_KEY))?.mode ?? 'study';
+    const meta = await this.ctx.storage.get<RoomMeta>(META_KEY);
+    const mode = meta?.mode ?? 'study';
+    const locked = Boolean(meta?.locked);
     // Only students appear in room presence — companions are private to their owner.
     const students = this.getStudentSockets();
     const peers: PeerInfo[] = students
@@ -319,6 +324,7 @@ export class RoomDurableObject {
       v: PROTOCOL_VERSION,
       type: 'presence',
       mode,
+      locked,
       presenter: students.find((p) => p.attachment.presenting)?.attachment.peerId ?? null,
       roomCode,
       peers,
@@ -580,6 +586,10 @@ export class RoomDurableObject {
     const candidateHash = await sha256Hex(body.inviteSecret);
     if (!constantTimeEqual(candidateHash, meta.inviteHash)) {
       return jsonResponse({ error: 'invalid_invite' }, 403);
+    }
+
+    if (meta.locked) {
+      return jsonResponse({ error: 'room_locked' }, 403);
     }
 
     const activeCount = this.getStudentSockets().length;
@@ -1101,6 +1111,69 @@ export class RoomDurableObject {
           if (peer.attachment.presenting) peer.ws.serializeAttachment({ ...peer.attachment, presenting: false });
         }
         await this.ctx.storage.put(META_KEY, { ...meta, mode: msg.mode });
+        await this.broadcastPresence(meta.roomCode);
+        return;
+      }
+      case 'room-lock-set': {
+        if (attachment.role !== 'host') {
+          sendError(ws, 'unauthorized_host_action', 'Only the host can lock or unlock the room.');
+          return;
+        }
+        await this.ctx.storage.put(META_KEY, { ...meta, locked: msg.locked });
+        await this.broadcastPresence(meta.roomCode);
+        return;
+      }
+      case 'peer-kick': {
+        if (attachment.role !== 'host') {
+          sendError(ws, 'unauthorized_host_action', 'Only the host can remove a participant.');
+          return;
+        }
+        if (msg.targetPeerId === attachment.peerId) {
+          sendError(ws, 'invalid_field', 'Host cannot remove themselves.');
+          return;
+        }
+        const target = this.getStudentSockets().find(
+          (entry) => entry.attachment.peerId === msg.targetPeerId
+        );
+        if (!target) {
+          sendError(ws, 'peer_not_found', 'Target participant is not connected.');
+          return;
+        }
+        // Revoke all stored session tokens & pending tickets for the kicked peer so they cannot auto-reconnect.
+        const sessions = await this.ctx.storage.list<SessionRecord>({ prefix: SESSION_PREFIX });
+        const keysToDelete: string[] = [];
+        for (const [key, rec] of sessions.entries()) {
+          if (rec.peerId === msg.targetPeerId) {
+            keysToDelete.push(key);
+          }
+        }
+        const tickets = await this.ctx.storage.list<TicketRecord>({ prefix: TICKET_PREFIX });
+        for (const [key, rec] of tickets.entries()) {
+          if (rec.peerId === msg.targetPeerId) {
+            keysToDelete.push(key);
+          }
+        }
+        if (keysToDelete.length > 0) {
+          await this.ctx.storage.delete(keysToDelete);
+        }
+        // If the kicked peer owned an active phone companion, revoke it too.
+        const pair = (await this.getCompanionState()).active;
+        if (pair && pair.ownerPeerId === msg.targetPeerId) {
+          await this.revokeActiveCompanion(meta.roomCode, pair.pairGen, 'owner_removed');
+        }
+        sendJson(target.ws, {
+          v: PROTOCOL_VERSION,
+          type: 'kicked',
+          roomCode: meta.roomCode,
+          reason: 'removed_by_host',
+        });
+        this.supersededSockets.add(target.ws);
+        try {
+          target.ws.close(4011, 'kicked_by_host');
+        } catch {
+          // Ignore already-closed sockets.
+        }
+        this.broadcastPeerLeft(meta.roomCode, msg.targetPeerId, target.ws);
         await this.broadcastPresence(meta.roomCode);
         return;
       }

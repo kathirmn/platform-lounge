@@ -33,7 +33,13 @@ export interface SignalingCallbacks {
     ownerPeerId?: string;
     pairGen?: number;
   }): void;
-  onPresence(peers: readonly PeerInfo[], mode: 'study' | 'hangout', presenter: string | null): void;
+  onPresence(
+    peers: readonly PeerInfo[],
+    mode: 'study' | 'hangout',
+    presenter: string | null,
+    locked: boolean
+  ): void;
+  onKicked?(reason: string): void;
   onWakeAck(info: { doInstanceId: string; rosterCount: number }): void;
   onSignal?(message: Extract<ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>): void;
   onCompanionPaired?(info: {
@@ -217,7 +223,18 @@ export class SignalingClient {
           });
           break;
         case 'presence':
-          this.callbacks.onPresence(msg.peers, msg.mode === 'hangout' ? 'hangout' : 'study', msg.presenter ?? null);
+          this.callbacks.onPresence(
+            msg.peers,
+            msg.mode === 'hangout' ? 'hangout' : 'study',
+            msg.presenter ?? null,
+            Boolean(msg.locked)
+          );
+          break;
+        case 'kicked':
+          this.intentionalClose = true;
+          this.clearReconnectTimer();
+          this.callbacks.onKicked?.(msg.reason);
+          this.callbacks.onConnectionStateChange('disconnected');
           break;
         case 'wake-ack':
           this.callbacks.onWakeAck({
@@ -263,7 +280,7 @@ export class SignalingClient {
       }
       this.socket = null;
 
-      // Terminal closes: intentional leave, room expired, invalid ticket, room full, companion revoked, or no reconnect sessionToken.
+      // Terminal closes: intentional leave, room expired, invalid ticket, room full, companion revoked, kicked, or no reconnect sessionToken.
       if (
         this.intentionalClose ||
         !this.sessionToken ||
@@ -271,7 +288,8 @@ export class SignalingClient {
         event.code === 4001 ||
         event.code === 4003 ||
         event.code === 4008 ||
-        event.code === 4010
+        event.code === 4010 ||
+        event.code === 4011
       ) {
         this.callbacks.onConnectionStateChange('disconnected');
         return;
@@ -339,6 +357,27 @@ export class SignalingClient {
     { type: 'stage-set'; active: boolean }): boolean {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
     this.socket.send(JSON.stringify({ v: 1, roomCode: this.roomCode, ...change }));
+    return true;
+  }
+
+  public setRoomLock(locked: boolean): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(
+      JSON.stringify({ v: PROTOCOL_VERSION, type: 'room-lock-set', roomCode: this.roomCode, locked })
+    );
+    return true;
+  }
+
+  public kickPeer(targetPeerId: string): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'peer-kick',
+        roomCode: this.roomCode,
+        targetPeerId,
+      })
+    );
     return true;
   }
 

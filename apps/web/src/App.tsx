@@ -12,6 +12,7 @@ import {
   type RoomMode,
 } from '@platform-lounge/protocol';
 import { CompanionPeerConnection } from '@platform-lounge/rtc';
+import { useAudioActivity } from './audio/useAudioActivity';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { EMPTY_DRAFTS, dropUnreviewedPhoneDrafts, receiveDraft, type DraftState } from './deck/draftTray';
 import { LiveDeskPanel } from './desk-camera/LiveDeskPanel';
@@ -26,6 +27,7 @@ import { pilotReport } from './room/pilot';
 import { RelayStatus } from './room/RelayStatus';
 import { RoomMediaPanel } from './room/RoomMediaPanel';
 import { RouteBadge } from './room/RouteBadge';
+import { StudyTimer } from './room/StudyTimer';
 import { useRoomShortcuts } from './room/useRoomShortcuts';
 import { useStudyRoomRtc } from './room/useStudyRoomRtc';
 import {
@@ -35,6 +37,7 @@ import {
   exchangeInvite,
   type ConnectionState,
 } from './signaling/client';
+import { useTheme, type ThemePreference } from './theme/useTheme';
 import { VaultSection } from './vault/VaultSection';
 
 const CompanionView = lazy(() =>
@@ -116,6 +119,8 @@ function friendlyApiError(err: unknown): string {
         return 'This study room was not found or has expired. Ask the host for a new invite.';
       case 'invalid_invite':
         return 'The invite secret was not accepted for this room. Ask the host to share the link again.';
+      case 'room_locked':
+        return 'This room is currently locked by the host. Ask the host to unlock the room before joining.';
       case 'room_full':
         return 'This study room already has 4 participants.';
       default:
@@ -178,12 +183,36 @@ export function App({ userAgentOverride }: AppProps) {
     clientRef,
   });
 
+  const { preference: themePreference, setTheme } = useTheme();
   const [canvasTool, setCanvasTool] = useState<InkTool>('pen');
+  const [roomLocked, setRoomLocked] = useState(false);
+  const [kickedNotice, setKickedNotice] = useState<string | null>(null);
+  const [sideRailOpen, setSideRailOpen] = useState(true);
+  const [timerOpen, setTimerOpen] = useState(true);
   const { canInstall, promptInstall, dismissInstall } = useInstallPrompt();
 
-  const { handleTurnMessage, stopLiveDesk, deck: rtcDeck, viewedPageId: rtcViewedPageId, selectPage: rtcSelectPage, toggleMic: rtcToggleMic, undoLocalStroke: rtcUndoLocalStroke } = rtc;
+  const {
+    handleTurnMessage,
+    stopLiveDesk,
+    releaseSession,
+    deck: rtcDeck,
+    viewedPageId: rtcViewedPageId,
+    selectPage: rtcSelectPage,
+    toggleMic: rtcToggleMic,
+    setPushToTalk: rtcSetPushToTalk,
+    toggleRaiseHand: rtcToggleRaiseHand,
+    undoLocalStroke: rtcUndoLocalStroke,
+  } = rtc;
   const phoneLiveRef = useRef(false);
   phoneLiveRef.current = rtc.liveDesk?.source === 'phone';
+
+  const speakingByPeer = useAudioActivity({
+    enabled: Boolean(activeSession),
+    localPeerId: activeSession?.peerId ?? null,
+    localStream: rtc.localAudioStream,
+    localMuted: rtc.isMuted && !rtc.pushToTalkActive,
+    remoteStreams: rtc.remoteStreams,
+  });
 
   const stepDeckPage = useCallback(
     (delta: -1 | 1) => {
@@ -204,9 +233,13 @@ export function App({ userAgentOverride }: AppProps) {
     enabled: Boolean(activeSession),
     isStudyMode: mode === 'study',
     isInkLocked: rtc.isInkLocked,
+    isMuted: rtc.isMuted,
+    micGranted: rtc.micGranted,
     onToggleMic: () => {
       void rtcToggleMic();
     },
+    onPushToTalkChange: rtcSetPushToTalk,
+    onToggleRaiseHand: rtcToggleRaiseHand,
     onSelectTool: setCanvasTool,
     onUndo: () => {
       rtcUndoLocalStroke();
@@ -340,11 +373,29 @@ export function App({ userAgentOverride }: AppProps) {
             setSignalingError(null);
           },
           onPolicy: setPolicy,
-          onPresence: (nextPeers, nextMode, stage) => {
+          onPresence: (nextPeers, nextMode, stage, locked) => {
             if (nextMode === 'hangout') stopLiveDesk();
             setMode(nextMode);
             setPresenter(stage);
+            setRoomLocked(locked);
             setPeers(nextPeers);
+          },
+          onKicked: () => {
+            releaseSession();
+            closeCompanionLink();
+            setDrafts(EMPTY_DRAFTS);
+            clientRef.current = null;
+            setMode('study');
+            setPresenter(null);
+            setRoomLocked(false);
+            setActiveSession(null);
+            setPeers([]);
+            setDoInstanceId(null);
+            setLastWakeInfo(null);
+            setSignalingError(null);
+            setConnectionState('disconnected');
+            setKickedNotice('You were removed from the room by the host.');
+            navigateTo('/');
           },
           onWakeAck: (info) => {
             setDoInstanceId(info.doInstanceId);
@@ -459,7 +510,7 @@ export function App({ userAgentOverride }: AppProps) {
       clientRef.current = client;
       client.connect(params.wsTicket);
     },
-    [closeCompanionLink, handleTurnMessage, stopLiveDesk]
+    [closeCompanionLink, handleTurnMessage, navigateTo, releaseSession, stopLiveDesk]
   );
 
   const handleRevokeCompanion = useCallback(
@@ -474,6 +525,8 @@ export function App({ userAgentOverride }: AppProps) {
   const handleStartStudyRoom = useCallback(async (mode: RoomMode = 'study') => {
     setBusyAction('create');
     setActionError(null);
+    setKickedNotice(null);
+    setRoomLocked(false);
     setCopyStatus('idle');
     try {
       const created = await createRoom(hostNickname.trim() || 'Host', mode);
@@ -513,6 +566,8 @@ export function App({ userAgentOverride }: AppProps) {
 
     setBusyAction('join');
     setActionError(null);
+    setKickedNotice(null);
+    setRoomLocked(false);
     setCopyStatus('idle');
     try {
       const session = await exchangeInvite(
@@ -543,7 +598,6 @@ export function App({ userAgentOverride }: AppProps) {
     }
   }, [guestNickname, parsedInvite, startSignalingSession, syncLocation]);
 
-  const { releaseSession } = rtc;
   const handleLeaveRoom = useCallback(() => {
     releaseSession();
     setCopyReportStatus('');
@@ -551,6 +605,7 @@ export function App({ userAgentOverride }: AppProps) {
     setHostNickname('');
     setGuestNickname('');
     setPolicy('auto');
+    setRoomLocked(false);
     closeCompanionLink();
     setDrafts(EMPTY_DRAFTS);
     clientRef.current?.leave();
@@ -629,11 +684,41 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 7B</span>
+          <span className="phase-pill">Phase 7C</span>
+        </div>
+        <div className="theme-control">
+          <label className="theme-label" htmlFor="theme-select">
+            Theme
+          </label>
+          <select
+            id="theme-select"
+            className="theme-select"
+            aria-label="Color theme"
+            value={themePreference}
+            onChange={(e) => setTheme(e.target.value as ThemePreference)}
+            data-testid="theme-selector"
+          >
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
         </div>
       </header>
 
       <main className="main-content">
+        {kickedNotice && (
+          <div className="feedback feedback-error kicked-banner" role="alert" data-testid="kicked-notice">
+            <span>{kickedNotice}</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              onClick={() => setKickedNotice(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {!bannerDismissed && inAppDetection.isInApp && (
           <InAppBrowserBanner
             detection={inAppDetection}
@@ -668,7 +753,7 @@ export function App({ userAgentOverride }: AppProps) {
           </Suspense>
         ) : activeSession ? (
           <section
-            className="card"
+            className="card room-studio-card"
             aria-labelledby="live-room-heading"
             data-testid="live-room-view"
           >
@@ -682,28 +767,46 @@ export function App({ userAgentOverride }: AppProps) {
                   </span>
                 </h1>
               </div>
-              <span
-                className={`badge ${
-                  connectionState === 'connected' ? 'badge-success' : 'badge-neutral'
-                }`}
-                data-testid="connection-status"
-              >
-                {connectionState === 'connected'
-                  ? 'Connected'
-                  : connectionState === 'reconnecting'
-                    ? 'Reconnecting…'
-                    : connectionState === 'connecting'
-                      ? 'Connecting…'
-                      : 'Disconnected'}
-              </span>
+              <div className="canvas-meta-badges">
+                {roomLocked && (
+                  <span className="badge badge-warning" data-testid="room-locked-badge">
+                    Room locked
+                  </span>
+                )}
+                <span
+                  className={`badge ${
+                    connectionState === 'connected' ? 'badge-success' : 'badge-neutral'
+                  }`}
+                  data-testid="connection-status"
+                >
+                  {connectionState === 'connected'
+                    ? 'Connected'
+                    : connectionState === 'reconnecting'
+                      ? 'Reconnecting…'
+                      : connectionState === 'connecting'
+                        ? 'Connecting…'
+                        : 'Disconnected'}
+                </span>
+              </div>
             </div>
 
             <div className="action-row">
               {activeSession.role === 'host' ? (
-                <button className="btn btn-secondary" disabled={connectionState !== 'connected'}
-                  onClick={() => clientRef.current?.setRoomState({
-                    type: 'room-mode-set', mode: mode === 'study' ? 'hangout' : 'study',
-                  })}>Switch to {mode === 'study' ? 'Hangout' : 'Study Mode'}</button>
+                <>
+                  <button className="btn btn-secondary" disabled={connectionState !== 'connected'}
+                    onClick={() => clientRef.current?.setRoomState({
+                      type: 'room-mode-set', mode: mode === 'study' ? 'hangout' : 'study',
+                    })}>Switch to {mode === 'study' ? 'Hangout' : 'Study Mode'}</button>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${roomLocked ? 'btn-primary' : 'btn-secondary'}`}
+                    disabled={connectionState !== 'connected'}
+                    onClick={() => clientRef.current?.setRoomLock(!roomLocked)}
+                    data-testid="room-lock-toggle"
+                  >
+                    {roomLocked ? 'Unlock room' : 'Lock room'}
+                  </button>
+                </>
               ) : null}
               <span data-testid="room-mode" className="badge badge-neutral">
                 {mode === 'study' ? 'Study Room' : 'Hangout Lounge'}
@@ -780,191 +883,248 @@ export function App({ userAgentOverride }: AppProps) {
               </div>
             )}
 
-            {mode === 'hangout' && (
-              <Suspense
-                fallback={
-                  <section className="card">
-                    <p className="muted-text">Loading hangout lounge…</p>
-                  </section>
-                }
-              >
-                <HangoutWorkspace
-                  me={activeSession.peerId}
-                  peers={peers}
-                  links={rtc.links}
-                  states={rtc.peerStates}
-                  routes={rtc.routes}
-                  muted={rtc.isMuted}
-                  presenter={presenter}
-                  claim={claim}
-                  connected={connectionState === 'connected'}
-                  onFace={setFaceVideoActive}
-                />
-              </Suspense>
-            )}
-            <RoomMediaPanel voiceOnly={mode === 'hangout'}
-              activePeerId={activeSession.peerId}
-              isHost={activeSession.role === 'host'}
-              peers={peers}
-              rtcState={rtc.overallRtcState}
-              isMuted={rtc.isMuted}
-              micGranted={rtc.micGranted}
-              micError={rtc.micError}
-              hasOpenDataChannel={rtc.hasOpenDataChannel}
-              remoteStreams={rtc.remoteStreams}
-              onToggleMic={() => {
-                void rtc.toggleMic();
-              }}
-              outboundTransfers={rtc.outboundTransfers}
-              transferError={rtc.transferError}
-              deck={rtc.deck}
-              viewedPageId={rtc.viewedPageId}
-              presenterPageId={rtc.presenterPageId}
-              onPublishPages={rtc.publishPages}
-              onSelectPage={rtc.selectPage}
-              onMovePage={rtc.movePage}
-              onRemovePage={rtc.removePage}
-              onCloseDeck={rtc.closeDeck}
-              onRequestMissingPage={rtc.requestMissingPage}
-              onRetryTransfer={(key, peerId) => {
-                void rtc.retryTransfer(key, peerId);
-              }}
-              drafts={drafts}
-              onDraftsChange={setDrafts}
-              activeSharedPage={rtc.activeSharedPage}
-              inkStrokes={rtc.inkStrokes}
-              remotePointers={rtc.remotePointers}
-              blindRound={rtc.blindRound}
-              blindLocalDraft={rtc.blindLocalDraft}
-              isInkLocked={rtc.isInkLocked}
-              pageSummary={rtc.pageSummary}
-              canvasTool={canvasTool}
-              onCanvasToolChange={setCanvasTool}
-              vaultForbiddenTokens={vaultForbiddenTokens}
-              onCommitStroke={rtc.commitLocalStroke}
-              onUndoStroke={rtc.undoLocalStroke}
-              onPointerMove={rtc.sendLocalPointer}
-              onPointerClear={rtc.clearLocalPointer}
-              onStartBlindRound={rtc.startBlindRound}
-              onUpdateBlindLocalDraft={rtc.updateBlindLocalDraft}
-              onLockBlindStatus={rtc.lockBlindStatus}
-              onRevealBlindRound={rtc.revealBlindRound}
-              onEndBlindRound={rtc.endBlindRound}
-              onUpdatePageSummary={rtc.updatePageSummary}
-            />
-
-            {mode === 'study' && <>
-            <LiveDeskPanel
-              live={rtc.liveDesk}
-              notice={rtc.liveNotice}
-              remote={rtc.remoteLiveDesk}
-              remoteStream={rtc.remoteLiveStream}
-              canStart={connectionState === 'connected' && rtc.hasOpenDataChannel}
-              onStart={rtc.startLiveDesk}
-              onStop={rtc.stopLiveDesk}
-            />
-
-            <OwnerCompanionPanel
-              roomCode={activeSession.roomCode}
-              sessionToken={activeSession.sessionToken}
-              activeCompanion={activeCompanion}
-              activeSharedPage={rtc.activeSharedPage}
-              inkStrokes={rtc.inkStrokes}
-              inkLocked={rtc.isInkLocked}
-              onRevokeCompanion={handleRevokeCompanion}
-              onDraftReceived={(draft) => setDrafts((prev) => receiveDraft(prev, draft))}
-              liveSource={rtc.liveDesk?.source ?? null}
-              canGoLive={connectionState === 'connected' && rtc.hasOpenDataChannel}
-              onStartLiveDesk={rtc.startLiveDesk}
-              onStopLiveDesk={rtc.stopLiveDesk}
-              onLiveDeskRotation={rtc.setLiveDeskRotation}
-              onRelayCompanionStroke={rtc.relayCompanionStroke}
-              onRelayCompanionUndo={rtc.relayCompanionUndo}
-              onRelayCompanionPointer={rtc.relayCompanionPointer}
-            />
-
-            </>}
-            <section className="roster-box" aria-labelledby="roster-heading">
-              <div className="roster-header">
-                <h2 id="roster-heading" className="section-title">
-                  Connected roster ({peers.length}/4)
-                </h2>
-              </div>
-              {rtc.roomLocal && <div data-testid="room-local"><RouteBadge route="likely-local" /></div>}
-              <ul className="roster-list" data-testid="roster-list">
-                {peers.map((peer) => (
-                  <li
-                    key={peer.peerId}
-                    className="roster-item"
-                    data-testid={`roster-peer-${peer.role}`}
+            <div className={`room-studio-layout ${sideRailOpen ? 'with-rail' : 'rail-collapsed'}`}>
+              <div className="room-primary-stage">
+                {mode === 'hangout' && (
+                  <Suspense
+                    fallback={
+                      <section className="card">
+                        <p className="muted-text">Loading hangout lounge…</p>
+                      </section>
+                    }
                   >
-                    <span className="roster-name">
-                      {peer.nickname}
-                      {peer.peerId === activeSession.peerId ? ' (You)' : (
-                        <span className="friend-link" data-testid="friend-link"
-                          data-state={rtc.peerStates[peer.peerId] ?? 'connecting'}>
-                          {rtc.peerStates[peer.peerId] ?? 'connecting'}
-                          <RouteBadge route={rtc.peerStates[peer.peerId] === 'connected'
-                            ? rtc.routes[peer.peerId] : undefined} />
-                          <RelayStatus
-                            state={rtc.peerStates[peer.peerId] ?? 'connecting'}
-                            route={rtc.routes[peer.peerId]}
-                            notice={rtc.relayNotices[peer.peerId] ?? null}
-                            onRetryDirect={() => rtc.retryDirect(peer.peerId)}
-                          />
-                        </span>
-                      )}
-                    </span>
-                    <span
-                      className={`badge ${
-                        peer.role === 'host' ? 'badge-primary' : 'badge-neutral'
-                      }`}
-                    >
-                      {peer.role === 'host' ? 'Host' : 'Participant'}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            <section
-              className="signaling-panel"
-              aria-labelledby="signaling-heading"
-              data-testid="signaling-panel"
-            >
-              <div className="signaling-header">
-                <h2 id="signaling-heading" className="section-title">
-                  Signaling status
-                </h2>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  onClick={handleWakeProbe}
-                  disabled={connectionState !== 'connected'}
-                  data-testid="wake-probe-button"
-                >
-                  Check wake / signaling
-                </button>
-              </div>
-              <dl className="signaling-meta">
-                <div>
-                  <dt>DO instance</dt>
-                  <dd data-testid="do-instance-id">{doInstanceId ?? '—'}</dd>
-                </div>
-                <div>
-                  <dt>Roster count</dt>
-                  <dd data-testid="signaling-roster-count">
-                    {lastWakeInfo ? lastWakeInfo.rosterCount : peers.length}
-                  </dd>
-                </div>
-                {lastWakeInfo && (
-                  <div>
-                    <dt>Last wake check</dt>
-                    <dd data-testid="wake-check-time">{lastWakeInfo.checkedAt}</dd>
-                  </div>
+                    <HangoutWorkspace
+                      me={activeSession.peerId}
+                      peers={peers}
+                      links={rtc.links}
+                      states={rtc.peerStates}
+                      routes={rtc.routes}
+                      muted={rtc.isMuted && !rtc.pushToTalkActive}
+                      presenter={presenter}
+                      speakingByPeer={speakingByPeer}
+                      raisedHands={rtc.raisedHands}
+                      claim={claim}
+                      connected={connectionState === 'connected'}
+                      onFace={setFaceVideoActive}
+                    />
+                  </Suspense>
                 )}
-              </dl>
-            </section>
+                <RoomMediaPanel voiceOnly={mode === 'hangout'}
+                  activePeerId={activeSession.peerId}
+                  isHost={activeSession.role === 'host'}
+                  peers={peers}
+                  rtcState={rtc.overallRtcState}
+                  isMuted={rtc.isMuted}
+                  micGranted={rtc.micGranted}
+                  micError={rtc.micError}
+                  pushToTalkActive={rtc.pushToTalkActive}
+                  audioInputDevices={rtc.audioInputDevices}
+                  selectedMicId={rtc.selectedMicId}
+                  onSelectAudioInput={(deviceId) => {
+                    void rtc.selectAudioInput(deviceId);
+                  }}
+                  hasOpenDataChannel={rtc.hasOpenDataChannel}
+                  remoteStreams={rtc.remoteStreams}
+                  onToggleMic={() => {
+                    void rtc.toggleMic();
+                  }}
+                  outboundTransfers={rtc.outboundTransfers}
+                  transferError={rtc.transferError}
+                  deck={rtc.deck}
+                  viewedPageId={rtc.viewedPageId}
+                  presenterPageId={rtc.presenterPageId}
+                  onPublishPages={rtc.publishPages}
+                  onSelectPage={rtc.selectPage}
+                  onMovePage={rtc.movePage}
+                  onRemovePage={rtc.removePage}
+                  onCloseDeck={rtc.closeDeck}
+                  onRequestMissingPage={rtc.requestMissingPage}
+                  onRetryTransfer={(key, peerId) => {
+                    void rtc.retryTransfer(key, peerId);
+                  }}
+                  drafts={drafts}
+                  onDraftsChange={setDrafts}
+                  activeSharedPage={rtc.activeSharedPage}
+                  inkStrokes={rtc.inkStrokes}
+                  remotePointers={rtc.remotePointers}
+                  blindRound={rtc.blindRound}
+                  blindLocalDraft={rtc.blindLocalDraft}
+                  isInkLocked={rtc.isInkLocked}
+                  pageSummary={rtc.pageSummary}
+                  canvasTool={canvasTool}
+                  onCanvasToolChange={setCanvasTool}
+                  vaultForbiddenTokens={vaultForbiddenTokens}
+                  onCommitStroke={rtc.commitLocalStroke}
+                  onUndoStroke={rtc.undoLocalStroke}
+                  onPointerMove={rtc.sendLocalPointer}
+                  onPointerClear={rtc.clearLocalPointer}
+                  onStartBlindRound={rtc.startBlindRound}
+                  onUpdateBlindLocalDraft={rtc.updateBlindLocalDraft}
+                  onLockBlindStatus={rtc.lockBlindStatus}
+                  onRevealBlindRound={rtc.revealBlindRound}
+                  onEndBlindRound={rtc.endBlindRound}
+                  onUpdatePageSummary={rtc.updatePageSummary}
+                />
+
+                {mode === 'study' && (
+                  <LiveDeskPanel
+                    live={rtc.liveDesk}
+                    notice={rtc.liveNotice}
+                    remote={rtc.remoteLiveDesk}
+                    remoteStream={rtc.remoteLiveStream}
+                    canStart={connectionState === 'connected' && rtc.hasOpenDataChannel}
+                    onStart={rtc.startLiveDesk}
+                    onStop={rtc.stopLiveDesk}
+                  />
+                )}
+              </div>
+
+              {sideRailOpen && (
+                <aside className="room-side-rail" aria-label="Room tools and roster" data-testid="room-side-rail">
+                  {timerOpen && (
+                    <StudyTimer
+                      isHost={activeSession.role === 'host'}
+                      timer={rtc.studyTimer}
+                      onSelectPreset={rtc.selectTimerPreset}
+                      onStart={rtc.startStudyTimer}
+                      onPause={rtc.pauseStudyTimer}
+                      onReset={rtc.resetStudyTimer}
+                    />
+                  )}
+
+                  {mode === 'study' && (
+                    <OwnerCompanionPanel
+                      roomCode={activeSession.roomCode}
+                      sessionToken={activeSession.sessionToken}
+                      activeCompanion={activeCompanion}
+                      activeSharedPage={rtc.activeSharedPage}
+                      inkStrokes={rtc.inkStrokes}
+                      inkLocked={rtc.isInkLocked}
+                      onRevokeCompanion={handleRevokeCompanion}
+                      onDraftReceived={(draft) => setDrafts((prev) => receiveDraft(prev, draft))}
+                      liveSource={rtc.liveDesk?.source ?? null}
+                      canGoLive={connectionState === 'connected' && rtc.hasOpenDataChannel}
+                      onStartLiveDesk={rtc.startLiveDesk}
+                      onStopLiveDesk={rtc.stopLiveDesk}
+                      onLiveDeskRotation={rtc.setLiveDeskRotation}
+                      onRelayCompanionStroke={rtc.relayCompanionStroke}
+                      onRelayCompanionUndo={rtc.relayCompanionUndo}
+                      onRelayCompanionPointer={rtc.relayCompanionPointer}
+                    />
+                  )}
+
+                  <section className="roster-box" aria-labelledby="roster-heading">
+                    <div className="roster-header">
+                      <h2 id="roster-heading" className="section-title">
+                        Connected roster ({peers.length}/4)
+                      </h2>
+                    </div>
+                    {rtc.roomLocal && <div data-testid="room-local"><RouteBadge route="likely-local" /></div>}
+                    <ul className="roster-list" data-testid="roster-list">
+                      {peers.map((peer) => {
+                        const isSpeaking = Boolean(speakingByPeer[peer.peerId]);
+                        const isRaised = Boolean(rtc.raisedHands[peer.peerId]);
+                        return (
+                          <li
+                            key={peer.peerId}
+                            className={`roster-item${isSpeaking ? ' speaking-active' : ''}`}
+                            data-testid={`roster-peer-${peer.role}`}
+                            data-peer-id={peer.peerId}
+                          >
+                            <span className="roster-name">
+                              {peer.nickname}
+                              {peer.peerId === activeSession.peerId ? ' (You)' : (
+                                <span className="friend-link" data-testid="friend-link"
+                                  data-state={rtc.peerStates[peer.peerId] ?? 'connecting'}>
+                                  {rtc.peerStates[peer.peerId] ?? 'connecting'}
+                                  <RouteBadge route={rtc.peerStates[peer.peerId] === 'connected'
+                                    ? rtc.routes[peer.peerId] : undefined} />
+                                  <RelayStatus
+                                    state={rtc.peerStates[peer.peerId] ?? 'connecting'}
+                                    route={rtc.routes[peer.peerId]}
+                                    notice={rtc.relayNotices[peer.peerId] ?? null}
+                                    onRetryDirect={() => rtc.retryDirect(peer.peerId)}
+                                  />
+                                </span>
+                              )}
+                            </span>
+                            <div className="roster-badges">
+                              {isSpeaking && (
+                                <span className="badge badge-success" data-testid="speaking-badge">
+                                  Speaking
+                                </span>
+                              )}
+                              {isRaised && (
+                                <span className="badge badge-warning" data-testid="raised-hand-badge">
+                                  Hand raised
+                                </span>
+                              )}
+                              <span
+                                className={`badge ${
+                                  peer.role === 'host' ? 'badge-primary' : 'badge-neutral'
+                                }`}
+                              >
+                                {peer.role === 'host' ? 'Host' : 'Participant'}
+                              </span>
+                              {activeSession.role === 'host' && peer.peerId !== activeSession.peerId && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-compact"
+                                  disabled={connectionState !== 'connected'}
+                                  onClick={() => clientRef.current?.kickPeer(peer.peerId)}
+                                  data-testid="kick-peer-button"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+
+                  <section
+                    className="signaling-panel"
+                    aria-labelledby="signaling-heading"
+                    data-testid="signaling-panel"
+                  >
+                    <div className="signaling-header">
+                      <h2 id="signaling-heading" className="section-title">
+                        Signaling status
+                      </h2>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-compact"
+                        onClick={handleWakeProbe}
+                        disabled={connectionState !== 'connected'}
+                        data-testid="wake-probe-button"
+                      >
+                        Check wake / signaling
+                      </button>
+                    </div>
+                    <dl className="signaling-meta">
+                      <div>
+                        <dt>DO instance</dt>
+                        <dd data-testid="do-instance-id">{doInstanceId ?? '—'}</dd>
+                      </div>
+                      <div>
+                        <dt>Roster count</dt>
+                        <dd data-testid="signaling-roster-count">
+                          {lastWakeInfo ? lastWakeInfo.rosterCount : peers.length}
+                        </dd>
+                      </div>
+                      {lastWakeInfo && (
+                        <div>
+                          <dt>Last wake check</dt>
+                          <dd data-testid="wake-check-time">{lastWakeInfo.checkedAt}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  </section>
+                </aside>
+              )}
+            </div>
 
             {signalingError && (
               <div className="feedback feedback-error" role="alert" data-testid="signaling-error">
@@ -972,16 +1132,49 @@ export function App({ userAgentOverride }: AppProps) {
               </div>
             )}
 
-            <div className="card-footer">
+            <nav className="room-control-dock" aria-label="Room controls" data-testid="room-control-dock">
               <button
                 type="button"
-                className="btn btn-secondary"
+                className={`btn btn-compact ${rtc.isHandRaised ? 'btn-primary' : 'btn-secondary'}`}
+                aria-pressed={rtc.isHandRaised}
+                onClick={rtc.toggleRaiseHand}
+                data-testid="raise-hand-button"
+              >
+                {rtc.isHandRaised ? 'Lower hand (H)' : 'Raise hand (H)'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-compact"
+                aria-pressed={timerOpen}
+                onClick={() => {
+                  setSideRailOpen(true);
+                  setTimerOpen((prev) => !prev);
+                }}
+                data-testid="toggle-timer-button"
+              >
+                {timerOpen ? 'Hide timer' : 'Focus timer'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-compact"
+                aria-expanded={sideRailOpen}
+                onClick={() => setSideRailOpen((prev) => !prev)}
+                data-testid="toggle-side-rail"
+              >
+                {sideRailOpen ? 'Hide side rail' : 'Show side rail'}
+              </button>
+              {rtc.micGranted && rtc.isMuted && (
+                <span className="muted-text dock-ptt-hint">Hold Space to talk</span>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-compact"
                 onClick={handleLeaveRoom}
                 data-testid="leave-room-button"
               >
                 Leave room
               </button>
-            </div>
+            </nav>
           </section>
         ) : !isRoomPath ? (
           <>
@@ -1282,6 +1475,12 @@ export function App({ userAgentOverride }: AppProps) {
                 <ul className="shortcut-list">
                   <li>
                     <kbd>M</kbd> Toggle microphone mute / unmute
+                  </li>
+                  <li>
+                    <kbd>Space</kbd> Hold while muted for Push-to-Talk (after mic permission)
+                  </li>
+                  <li>
+                    <kbd>H</kbd> Raise / lower hand
                   </li>
                   <li>
                     <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> Switch Study Canvas tool (Pointer / Pen / Highlighter)
