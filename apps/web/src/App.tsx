@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import type { InkTool } from '@platform-lounge/ink';
 import {
   createSyntheticInviteUrl,
+  isValidRoomCode,
   parseInviteUrl,
   scrubInviteFragment,
   type InviteErrorReason,
@@ -10,6 +11,7 @@ import {
   type PeerInfo,
   type PeerRole,
   type RoomMode,
+  type ServerKnockRequestMessage,
 } from '@platform-lounge/protocol';
 import { CompanionPeerConnection } from '@platform-lounge/rtc';
 import { useAudioActivity } from './audio/useAudioActivity';
@@ -30,15 +32,19 @@ import { RouteBadge } from './room/RouteBadge';
 import { StudyTimer } from './room/StudyTimer';
 import { useRoomShortcuts } from './room/useRoomShortcuts';
 import { useStudyRoomRtc } from './room/useStudyRoomRtc';
+import { useStudyScreenShare } from './room/useStudyScreenShare';
 import {
   ApiError,
   SignalingClient,
   createRoom,
   exchangeInvite,
+  knockRoom,
+  pollKnockStatus,
   type ConnectionState,
 } from './signaling/client';
 import { useTheme, type ThemePreference } from './theme/useTheme';
 import { VaultSection } from './vault/VaultSection';
+import { StudyScreenStage } from './video/StudyScreenStage';
 import { StudyVideoStrip } from './video/StudyVideoStrip';
 
 const CompanionView = lazy(() =>
@@ -119,6 +125,8 @@ function getInviteErrorCopy(reason: InviteErrorReason): { title: string; detail:
 function friendlyApiError(err: unknown): string {
   if (err instanceof ApiError) {
     switch (err.code) {
+      case 'room_not_found':
+      case 'room_expired':
       case 'room_not_found_or_expired':
         return 'This study room was not found or has expired. Ask the host for a new invite.';
       case 'invalid_invite':
@@ -127,6 +135,8 @@ function friendlyApiError(err: unknown): string {
         return 'This room is currently locked by the host. Ask the host to unlock the room before joining.';
       case 'room_full':
         return 'This study room already has 4 participants.';
+      case 'rate_limited':
+        return 'Too many join requests right now. Wait a moment and try again.';
       default:
         return 'Could not connect to room signaling right now. Please try again.';
     }
@@ -196,7 +206,32 @@ export function App({ userAgentOverride }: AppProps) {
   const [timerOpen, setTimerOpen] = useState(true);
   const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>({});
   const [peerLocalMuted, setPeerLocalMuted] = useState<Record<string, boolean>>({});
+  const [voiceMasterVolume, setVoiceMasterVolume] = useState(1);
+  const [codeCopyStatus, setCodeCopyStatus] = useState<CopyStatus>('idle');
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeNickname, setJoinCodeNickname] = useState('');
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
+  const [pendingGuestKnock, setPendingGuestKnock] = useState<{
+    readonly roomCode: string;
+    readonly knockId: string;
+    readonly knockToken: string;
+    readonly displayName: string;
+    readonly expiresAt: number;
+  } | null>(null);
+  const [knockOutcome, setKnockOutcome] = useState<string | null>(null);
+  const [pendingHostKnocks, setPendingHostKnocks] = useState<readonly ServerKnockRequestMessage[]>([]);
+  const [studyStageTab, setStudyStageTab] = useState<'screen' | 'deck'>('screen');
   const { canInstall, promptInstall, dismissInstall } = useInstallPrompt();
+
+  const effectivePeerVolumes = useMemo(() => {
+    const scaled: Record<string, number> = {};
+    for (const peer of peers) {
+      if (peer.peerId === activeSession?.peerId) continue;
+      const base = peerVolumes[peer.peerId] ?? 1;
+      scaled[peer.peerId] = Math.max(0, Math.min(1, Number((base * voiceMasterVolume).toFixed(3))));
+    }
+    return scaled;
+  }, [activeSession?.peerId, peerVolumes, peers, voiceMasterVolume]);
 
   const handlePeerVolumeChange = useCallback((peerId: string, volume: number) => {
     setPeerVolumes((prev) => ({ ...prev, [peerId]: volume }));
@@ -233,6 +268,48 @@ export function App({ userAgentOverride }: AppProps) {
       prevModeRef.current = mode;
     }
   }, [mode, stopFaceCamera]);
+
+  const forceCompanionTorchOff = useCallback(() => {
+    const ch = activeCompanion?.controlChannel;
+    if (!ch || ch.readyState !== 'open' || !activeCompanion) return;
+    try {
+      ch.send(
+        JSON.stringify({
+          v: 1,
+          type: 'command',
+          reqId: `torch_off_${Date.now()}`,
+          pairGen: activeCompanion.pairGen,
+          action: 'setTorch',
+          enabled: false,
+        })
+      );
+    } catch {
+      // Ignore send failure on closing companion control channel.
+    }
+  }, [activeCompanion]);
+
+  const studyScreen = useStudyScreenShare({
+    activePeerId: activeSession?.peerId ?? null,
+    presenter,
+    links: rtc.links,
+    peerStates: rtc.peerStates,
+    connected: connectionState === 'connected',
+    isStudyMode: mode === 'study',
+    liveDeskActive: Boolean(rtc.liveDesk || rtc.remoteLiveDesk),
+    onBeforeStartScreenShare: () => {
+      if (rtc.liveDesk) {
+        stopLiveDesk('Live desk stopped because screen sharing started.');
+      }
+      forceCompanionTorchOff();
+    },
+    claim,
+  });
+
+  useEffect(() => {
+    if (studyScreen.isAnyoneSharing) {
+      setStudyStageTab('screen');
+    }
+  }, [studyScreen.isAnyoneSharing]);
 
   const speakingByPeer = useAudioActivity({
     enabled: Boolean(activeSession),
@@ -416,6 +493,7 @@ export function App({ userAgentOverride }: AppProps) {
             setMode('study');
             setPresenter(null);
             setRoomLocked(false);
+            setPendingHostKnocks([]);
             setActiveSession(null);
             setPeers([]);
             setDoInstanceId(null);
@@ -424,6 +502,14 @@ export function App({ userAgentOverride }: AppProps) {
             setConnectionState('disconnected');
             setKickedNotice('You were removed from the room by the host.');
             navigateTo('/');
+          },
+          onKnockRequest: (req) => {
+            setPendingHostKnocks((prev) =>
+              prev.some((k) => k.knockId === req.knockId) ? prev : [...prev, req]
+            );
+          },
+          onKnockResolved: (res) => {
+            setPendingHostKnocks((prev) => prev.filter((k) => k.knockId !== res.knockId));
           },
           onWakeAck: (info) => {
             setDoInstanceId(info.doInstanceId);
@@ -627,6 +713,7 @@ export function App({ userAgentOverride }: AppProps) {
   }, [guestNickname, parsedInvite, startSignalingSession, syncLocation]);
 
   const handleLeaveRoom = useCallback(() => {
+    studyScreen.stopScreenShare(false);
     releaseSession();
     setCopyReportStatus('');
     setShowPermissionHelp(false);
@@ -634,6 +721,9 @@ export function App({ userAgentOverride }: AppProps) {
     setGuestNickname('');
     setPolicy('auto');
     setRoomLocked(false);
+    setPendingHostKnocks([]);
+    setVoiceMasterVolume(1);
+    setCodeCopyStatus('idle');
     closeCompanionLink();
     setDrafts(EMPTY_DRAFTS);
     clientRef.current?.leave();
@@ -648,7 +738,139 @@ export function App({ userAgentOverride }: AppProps) {
     setActionError(null);
     setConnectionState('disconnected');
     navigateTo('/');
-  }, [closeCompanionLink, navigateTo, releaseSession]);
+  }, [closeCompanionLink, navigateTo, releaseSession, studyScreen]);
+
+  const handleCopyRoomCode = useCallback(async () => {
+    if (!activeSession) return;
+    const ok = await copyTextWithFallback(activeSession.roomCode);
+    setCodeCopyStatus(ok ? 'copied' : 'denied');
+    if (ok) {
+      window.setTimeout(() => setCodeCopyStatus('idle'), 2000);
+    }
+  }, [activeSession]);
+
+  const handleKnockDecision = useCallback((knockId: string, decision: 'approve' | 'deny') => {
+    clientRef.current?.sendKnockDecision(knockId, decision);
+    setPendingHostKnocks((prev) => prev.filter((k) => k.knockId !== knockId));
+  }, []);
+
+  const handleJoinByCodeSubmit = useCallback(async () => {
+    const raw = joinCodeInput.trim();
+    if (!raw) {
+      setJoinCodeError('Enter a 6-character room code or paste an invite link.');
+      return;
+    }
+
+    // Smart input: if user pasted a full invite link (/room/:code#<secret>), route straight into instant invite flow.
+    if (raw.includes('/room/') && raw.includes('#')) {
+      try {
+        const parsed = parseInviteUrl(raw.startsWith('http') ? raw : `${window.location.origin}${raw}`);
+        if (parsed.ok) {
+          setJoinCodeError(null);
+          if (joinCodeNickname.trim()) {
+            setGuestNickname(joinCodeNickname.trim());
+          }
+          window.history.pushState(null, '', `/room/${parsed.roomCode}#${parsed.fragmentSecret}`);
+          syncLocation();
+          return;
+        }
+      } catch {
+        // Fall through to code validation.
+      }
+    }
+
+    const normalizedCode = raw.toUpperCase().replace(/\s+/g, '');
+    if (!isValidRoomCode(normalizedCode)) {
+      setJoinCodeError('Enter a valid 6-character room code (or paste a full invite link).');
+      return;
+    }
+
+    const name = joinCodeNickname.trim();
+    if (!name) {
+      setJoinCodeError('Enter your display name to ask the host to join.');
+      return;
+    }
+
+    setBusyAction('join');
+    setJoinCodeError(null);
+    setKnockOutcome(null);
+    try {
+      const knocked = await knockRoom(normalizedCode, name);
+      setPendingGuestKnock({
+        roomCode: normalizedCode,
+        knockId: knocked.knockId,
+        knockToken: knocked.knockToken,
+        displayName: name,
+        expiresAt: knocked.expiresAt,
+      });
+    } catch (err) {
+      setJoinCodeError(friendlyApiError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }, [joinCodeInput, joinCodeNickname, syncLocation]);
+
+  const handleCancelKnock = useCallback(() => {
+    setPendingGuestKnock(null);
+    setKnockOutcome(null);
+  }, []);
+
+  // Poll waiting-room status every 1.5s while a guest knock is pending.
+  useEffect(() => {
+    if (!pendingGuestKnock) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled) return;
+      try {
+        const res = await pollKnockStatus(
+          pendingGuestKnock.roomCode,
+          pendingGuestKnock.knockId,
+          pendingGuestKnock.knockToken
+        );
+        if (cancelled) return;
+        if (res.status === 'pending') return;
+        if (res.status === 'denied') {
+          setPendingGuestKnock(null);
+          setKnockOutcome('The host declined your request to join this room.');
+          return;
+        }
+        if (res.status === 'expired') {
+          setPendingGuestKnock(null);
+          setKnockOutcome('Your join request expired. Ask the host for a new code or invite link.');
+          return;
+        }
+        if (res.status !== 'approved') return;
+        // Approved! Enter room muted with camera OFF.
+        setPendingGuestKnock(null);
+        setKnockOutcome(null);
+        setMode(res.mode);
+        setRoomLocked(res.locked);
+        window.history.pushState(null, '', `/room/${res.roomCode}`);
+        syncLocation();
+        startSignalingSession({
+          roomCode: res.roomCode,
+          peerId: res.peerId,
+          role: res.role,
+          nickname: res.nickname,
+          wsTicket: res.wsTicket,
+          sessionToken: res.sessionToken,
+          expiresAt: res.expiresAt,
+          inviteUrl: null,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setPendingGuestKnock(null);
+        setKnockOutcome(friendlyApiError(err));
+      }
+    };
+    const id = window.setInterval(() => {
+      void poll();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [pendingGuestKnock, startSignalingSession, syncLocation]);
 
   useEffect(() => {
     if (!activeSession) return;
@@ -712,7 +934,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 8A</span>
+          <span className="phase-pill">Phase 8B</span>
         </div>
         <div className="theme-control">
           <label className="theme-label" htmlFor="theme-select">
@@ -906,8 +1128,38 @@ export function App({ userAgentOverride }: AppProps) {
               microphone muted.
             </p>
 
-            {activeSession.inviteUrl && (
-              <div className="action-row" style={{ marginBottom: '1rem' }}>
+            {activeSession.role === 'host' && pendingHostKnocks.length > 0 && (
+              <div className="knock-host-stack" role="region" aria-label="Pending join requests" data-testid="host-knock-banner">
+                {pendingHostKnocks.map((req) => (
+                  <div key={req.knockId} className="knock-host-row" data-testid={`knock-request-${req.knockId}`}>
+                    <span>
+                      <strong>{req.displayName}</strong> wants to join with room code
+                    </span>
+                    <div className="action-row" style={{ margin: 0 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-compact"
+                        onClick={() => handleKnockDecision(req.knockId, 'approve')}
+                        data-testid="knock-approve-button"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-compact"
+                        onClick={() => handleKnockDecision(req.knockId, 'deny')}
+                        data-testid="knock-deny-button"
+                      >
+                        Deny
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="action-row" style={{ marginBottom: '1rem' }}>
+              {activeSession.inviteUrl && (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -918,8 +1170,20 @@ export function App({ userAgentOverride }: AppProps) {
                 >
                   {copyStatus === 'copied' ? 'Invite copied' : 'Copy invite'}
                 </button>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  void handleCopyRoomCode();
+                }}
+                data-testid="copy-code-button"
+              >
+                {codeCopyStatus === 'copied'
+                  ? `Code ${activeSession.roomCode} copied`
+                  : `Copy code (${activeSession.roomCode})`}
+              </button>
+            </div>
 
             {copyStatus === 'copied' && (
               <p className="feedback feedback-success" role="status" data-testid="copy-feedback">
@@ -1013,6 +1277,7 @@ export function App({ userAgentOverride }: AppProps) {
                   >
                     <HangoutWorkspace
                       me={activeSession.peerId}
+                      isHost={activeSession.role === 'host'}
                       peers={peers}
                       links={rtc.links}
                       states={rtc.peerStates}
@@ -1021,6 +1286,8 @@ export function App({ userAgentOverride }: AppProps) {
                       presenter={presenter}
                       speakingByPeer={speakingByPeer}
                       raisedHands={rtc.raisedHands}
+                      voiceMasterVolume={voiceMasterVolume}
+                      onVoiceMasterVolumeChange={setVoiceMasterVolume}
                       claim={claim}
                       connected={connectionState === 'connected'}
                       onFace={setFaceVideoActive}
@@ -1028,39 +1295,90 @@ export function App({ userAgentOverride }: AppProps) {
                   </Suspense>
                 )}
                 {mode === 'study' && (
-                  <StudyVideoStrip
-                    activePeerId={activeSession.peerId}
-                    peers={peers}
-                    localFaceStream={rtc.localFaceStream}
-                    faceCameraActive={rtc.faceCameraActive}
-                    faceCameraBusy={rtc.faceCameraBusy}
-                    faceCameraError={rtc.faceCameraError}
-                    selfMirrored={rtc.selfMirrored}
-                    canFlipCamera={rtc.canFlipCamera}
-                    videoInputDevices={rtc.videoInputDevices}
-                    selectedCameraId={rtc.selectedCameraId}
-                    remoteFaceStreams={rtc.remoteFaceStreams}
-                    remoteFaceActive={rtc.remoteFaceActive}
-                    remoteMicMuted={rtc.remoteMicMuted}
-                    localMuted={rtc.isMuted && !rtc.pushToTalkActive}
-                    speakingByPeer={speakingByPeer}
-                    raisedHands={rtc.raisedHands}
-                    routes={rtc.routes}
-                    peerVolumes={peerVolumes}
-                    peerLocalMuted={peerLocalMuted}
-                    onToggleCamera={() => {
-                      void rtc.toggleFaceCamera();
-                    }}
-                    onFlipCamera={() => {
-                      void rtc.flipCamera();
-                    }}
-                    onToggleMirror={rtc.toggleSelfMirror}
-                    onSelectCamera={(id) => {
-                      void rtc.selectVideoInput(id);
-                    }}
-                    onPeerVolumeChange={handlePeerVolumeChange}
-                    onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
-                  />
+                  <>
+                    <div className="action-row" style={{ marginBottom: '0.5rem' }}>
+                      <button
+                        type="button"
+                        className={`btn btn-compact ${studyScreen.isLocalSharing ? 'btn-danger' : 'btn-secondary'}`}
+                        disabled={
+                          !studyScreen.isLocalSharing &&
+                          (!studyScreen.supported ||
+                            Boolean(presenter) ||
+                            studyScreen.busy ||
+                            connectionState !== 'connected')
+                        }
+                        onClick={() => {
+                          if (studyScreen.isLocalSharing) {
+                            studyScreen.stopScreenShare(true);
+                          } else {
+                            void studyScreen.startScreenShare();
+                          }
+                        }}
+                        data-testid="study-screen-share-button"
+                      >
+                        {studyScreen.isLocalSharing ? 'Stop sharing' : 'Share screen / tab'}
+                      </button>
+                      {!studyScreen.supported && (
+                        <span className="muted-text" style={{ fontSize: '0.82rem' }}>
+                          Screen sharing requires a supported desktop browser.
+                        </span>
+                      )}
+                    </div>
+                    {studyScreen.error && (
+                      <p role="status" className="muted-text" style={{ marginBottom: '0.5rem' }}>
+                        {studyScreen.error}
+                      </p>
+                    )}
+                    {studyScreen.isAnyoneSharing && (
+                      <StudyScreenStage
+                        presenterName={
+                          peers.find((p) => p.peerId === presenter)?.nickname ?? 'Classmate'
+                        }
+                        isLocalPresenter={presenter === activeSession.peerId}
+                        stream={studyScreen.activeStream}
+                        tabAudioStream={studyScreen.remoteTabAudioStream}
+                        contentHint={studyScreen.contentHint}
+                        onContentHintChange={studyScreen.setContentHint}
+                        onStopSharing={() => studyScreen.stopScreenShare(true)}
+                        hasDeckPages={rtc.deck.length > 0}
+                        activeTab={studyStageTab}
+                        onTabChange={setStudyStageTab}
+                      />
+                    )}
+                    <StudyVideoStrip
+                      activePeerId={activeSession.peerId}
+                      peers={peers}
+                      localFaceStream={rtc.localFaceStream}
+                      faceCameraActive={rtc.faceCameraActive}
+                      faceCameraBusy={rtc.faceCameraBusy}
+                      faceCameraError={rtc.faceCameraError}
+                      selfMirrored={rtc.selfMirrored}
+                      canFlipCamera={rtc.canFlipCamera}
+                      videoInputDevices={rtc.videoInputDevices}
+                      selectedCameraId={rtc.selectedCameraId}
+                      remoteFaceStreams={rtc.remoteFaceStreams}
+                      remoteFaceActive={rtc.remoteFaceActive}
+                      remoteMicMuted={rtc.remoteMicMuted}
+                      localMuted={rtc.isMuted && !rtc.pushToTalkActive}
+                      speakingByPeer={speakingByPeer}
+                      raisedHands={rtc.raisedHands}
+                      routes={rtc.routes}
+                      peerVolumes={peerVolumes}
+                      peerLocalMuted={peerLocalMuted}
+                      onToggleCamera={() => {
+                        void rtc.toggleFaceCamera();
+                      }}
+                      onFlipCamera={() => {
+                        void rtc.flipCamera();
+                      }}
+                      onToggleMirror={rtc.toggleSelfMirror}
+                      onSelectCamera={(id) => {
+                        void rtc.selectVideoInput(id);
+                      }}
+                      onPeerVolumeChange={handlePeerVolumeChange}
+                      onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
+                    />
+                  </>
                 )}
                 <RoomMediaPanel voiceOnly={mode !== 'study'}
                   activePeerId={activeSession.peerId}
@@ -1076,7 +1394,7 @@ export function App({ userAgentOverride }: AppProps) {
                   onSelectAudioInput={(deviceId) => {
                     void rtc.selectAudioInput(deviceId);
                   }}
-                  peerVolumes={peerVolumes}
+                  peerVolumes={effectivePeerVolumes}
                   peerLocalMuted={peerLocalMuted}
                   onPeerVolumeChange={handlePeerVolumeChange}
                   onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
@@ -1323,6 +1641,29 @@ export function App({ userAgentOverride }: AppProps) {
               {rtc.micGranted && rtc.isMuted && (
                 <span className="muted-text dock-ptt-hint">Hold Space to talk</span>
               )}
+              {mode === 'study' && (
+                <button
+                  type="button"
+                  className={`btn btn-compact ${studyScreen.isLocalSharing ? 'btn-danger' : 'btn-secondary'}`}
+                  disabled={
+                    !studyScreen.isLocalSharing &&
+                    (!studyScreen.supported ||
+                      Boolean(presenter) ||
+                      studyScreen.busy ||
+                      connectionState !== 'connected')
+                  }
+                  onClick={() => {
+                    if (studyScreen.isLocalSharing) {
+                      studyScreen.stopScreenShare(true);
+                    } else {
+                      void studyScreen.startScreenShare();
+                    }
+                  }}
+                  data-testid="dock-study-screen-share"
+                >
+                  {studyScreen.isLocalSharing ? 'Stop sharing' : 'Share screen'}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary btn-compact"
@@ -1333,8 +1674,46 @@ export function App({ userAgentOverride }: AppProps) {
               </button>
             </nav>
           </section>
+        ) : pendingGuestKnock ? (
+          <section
+            className="card"
+            aria-labelledby="knock-waiting-heading"
+            data-testid="knock-waiting-screen"
+          >
+            <p className="eyebrow">Waiting room</p>
+            <h1 id="knock-waiting-heading" className="hero-title">
+              Asking the host to let you into{' '}
+              <span className="room-code">{pendingGuestKnock.roomCode}</span>…
+            </h1>
+            <p className="lead-text">
+              Waiting as <strong>{pendingGuestKnock.displayName}</strong>. Your microphone and camera
+              stay off until you choose to enable them inside the room.
+            </p>
+            <div className="action-row">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleCancelKnock}
+                data-testid="knock-cancel-button"
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
         ) : !isRoomPath ? (
           <>
+            {knockOutcome && (
+              <div className="feedback feedback-error kicked-banner" role="alert" data-testid="knock-outcome-notice">
+                <span>{knockOutcome}</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-compact"
+                  onClick={() => setKnockOutcome(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
             {canInstall && (
               <div className="install-bar" role="region" aria-label="Install app" data-testid="install-app-banner">
                 <p className="install-bar-text">
@@ -1447,6 +1826,75 @@ export function App({ userAgentOverride }: AppProps) {
                   <h2>No server storage</h2>
                   <p>Calls and shared study pages are never stored or recorded in the cloud.</p>
                 </div>
+              </div>
+            </section>
+            <section
+              className="card"
+              aria-labelledby="join-by-code-heading"
+              data-testid="join-by-code-card"
+            >
+              <p className="eyebrow">Have a room code?</p>
+              <h2 id="join-by-code-heading" className="section-title" style={{ fontSize: '1.2rem' }}>
+                Join with room code
+              </h2>
+              <p className="muted-text" style={{ marginTop: 0 }}>
+                Enter a 6-character room code to ask the host to let you in, or paste a full invite
+                link to join directly.
+              </p>
+              <div className="join-code-grid">
+                <div className="field-group">
+                  <label htmlFor="join-code-input" className="field-label">
+                    Room code or invite link
+                  </label>
+                  <input
+                    id="join-code-input"
+                    type="text"
+                    className="text-input"
+                    value={joinCodeInput}
+                    onChange={(e) => {
+                      setJoinCodeInput(e.target.value);
+                      if (joinCodeError) setJoinCodeError(null);
+                    }}
+                    placeholder="e.g. ABC123 or https://…/room/ABC123#…"
+                    data-testid="join-code-input"
+                  />
+                </div>
+                <div className="field-group">
+                  <label htmlFor="join-code-nickname" className="field-label">
+                    Your display name
+                  </label>
+                  <input
+                    id="join-code-nickname"
+                    type="text"
+                    className="text-input"
+                    maxLength={32}
+                    value={joinCodeNickname}
+                    onChange={(e) => {
+                      setJoinCodeNickname(e.target.value);
+                      if (joinCodeError) setJoinCodeError(null);
+                    }}
+                    placeholder="Your name"
+                    data-testid="join-code-nickname-input"
+                  />
+                </div>
+              </div>
+              {joinCodeError && (
+                <div className="feedback feedback-error" role="alert" data-testid="join-code-error">
+                  {joinCodeError}
+                </div>
+              )}
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busyAction !== null || !joinCodeInput.trim()}
+                  onClick={() => {
+                    void handleJoinByCodeSubmit();
+                  }}
+                  data-testid="join-code-submit-button"
+                >
+                  {busyAction === 'join' ? 'Requesting…' : 'Join room'}
+                </button>
               </div>
             </section>
             <VaultSection />

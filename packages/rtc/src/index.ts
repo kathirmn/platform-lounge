@@ -40,3 +40,19 @@ export {
 export { previewConstraints, type LinkSample } from './lanTurbo.js';
 
 export { FaceLadder, watchScreen, type FaceQualityProfile } from './hangout.js';
+export {
+  AUTO_DUCK_FACTOR,
+  ClockOffsetEstimator,
+  DRIFT_HOLD_THRESHOLD_SEC,
+  DRIFT_NUDGE_FAST_RATE,
+  DRIFT_NUDGE_SLOW_RATE,
+  DRIFT_RELEASE_THRESHOLD_SEC,
+  DRIFT_SEEK_THRESHOLD_SEC,
+  canControlWatch,
+  computeDuckedVolume,
+  computeTargetMediaSec,
+  evaluateDriftCorrection,
+  shouldAcceptWatchSync,
+  type ClockSample,
+  type DriftAction,
+} from './watchSync.js';

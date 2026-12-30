@@ -13,9 +13,12 @@ import {
   type CompanionRedeemResponse,
   type CreateRoomResponse,
   type ExchangeSessionResponse,
+  type KnockRoomResponse,
+  type KnockStatusResponse,
   type PeerInfo,
   type PeerRole,
   type ReconnectSessionResponse,
+  type RoomMode,
   type ServerErrorMessage,
   type ServerSignalingMessage,
   type SignalingErrorCode,
@@ -133,11 +136,35 @@ interface RateLimitState {
   count: number;
 }
 
+interface KnockRecord {
+  readonly knockId: string;
+  readonly roomCode: string;
+  readonly displayName: string;
+  readonly tokenHash: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly status: 'pending' | 'approved' | 'denied';
+  readonly approvedSession?: {
+    readonly peerId: string;
+    readonly nickname: string;
+    readonly mode: RoomMode;
+    readonly locked: boolean;
+    readonly expiresAt: number;
+    readonly wsTicket: string;
+    readonly sessionToken: string;
+  };
+}
+
 const META_KEY = 'room:meta';
 const COMPANION_STATE_KEY = 'companion:state';
 const TICKET_PREFIX = 'ticket:';
 const SESSION_PREFIX = 'session:';
 const PAIR_PREFIX = 'pair:';
+const KNOCK_PREFIX = 'knock:';
+const KNOCK_TTL_MS = 2 * 60 * 1000;
+const MAX_PENDING_KNOCKS = 5;
+const KNOCK_BURST_WINDOW_MS = 10_000;
+const KNOCK_BURST_MAX = 8;
 const RATE_LIMIT_WINDOW_MS = 10_000;
 const RATE_LIMIT_MAX_MESSAGES = 60;
 export const BUDGET_OBJECT_NAME = 'global-budget';
@@ -220,6 +247,7 @@ export class RoomDurableObject {
   private readonly supersededSockets = new WeakSet<WebSocket>();
   private readonly activePeers = new Map<string, PeerInfo>();
   private readonly turnInFlight = new Set<string>();
+  private knockBurstTimestamps: number[] = [];
   private readonly env: RoomEnv;
 
   constructor(ctx: DurableObjectState, env: RoomEnv = {}) {
@@ -489,6 +517,14 @@ export class RoomDurableObject {
       return this.handleReconnect(request, now);
     }
 
+    if (request.method === 'POST' && url.pathname === '/internal/knock') {
+      return this.handleKnock(request, now);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/internal/knock/status') {
+      return this.handleKnockStatus(request, now);
+    }
+
     if (request.method === 'POST' && url.pathname === '/internal/companion/pair') {
       return this.handleCompanionPair(request, now);
     }
@@ -683,6 +719,171 @@ export class RoomDurableObject {
       wsTicket,
     };
 
+    return jsonResponse(response, 200);
+  }
+
+  private async handleKnock(request: Request, now: number): Promise<Response> {
+    const rawMeta = (await this.ctx.storage.get<RoomMeta>(META_KEY)) ?? null;
+    if (!rawMeta) {
+      return jsonResponse({ error: 'room_not_found' }, 404);
+    }
+    if (now >= rawMeta.expiresAt) {
+      await this.expireRoomIfNeeded(now);
+      return jsonResponse({ error: 'room_expired' }, 410);
+    }
+
+    if (rawMeta.locked) {
+      return jsonResponse({ error: 'room_locked' }, 403);
+    }
+
+    const activeCount = this.getStudentSockets().length;
+    if (activeCount >= MAX_ROOM_PARTICIPANTS) {
+      return jsonResponse({ error: 'room_full' }, 409);
+    }
+
+    // Burst cooldown check
+    this.knockBurstTimestamps = this.knockBurstTimestamps.filter(
+      (ts) => now - ts < KNOCK_BURST_WINDOW_MS
+    );
+    if (this.knockBurstTimestamps.length >= KNOCK_BURST_MAX) {
+      return jsonResponse({ error: 'rate_limited' }, 429);
+    }
+
+    // Prune expired knocks & enforce concurrent pending knock cap
+    const storedKnocks = await this.ctx.storage.list<KnockRecord>({ prefix: KNOCK_PREFIX });
+    const expiredKeys: string[] = [];
+    let pendingCount = 0;
+    for (const [key, rec] of storedKnocks.entries()) {
+      if (now >= rec.expiresAt) {
+        expiredKeys.push(key);
+      } else if (rec.status === 'pending') {
+        pendingCount += 1;
+      }
+    }
+    if (expiredKeys.length > 0) {
+      await this.ctx.storage.delete(expiredKeys);
+    }
+    if (pendingCount >= MAX_PENDING_KNOCKS) {
+      return jsonResponse({ error: 'rate_limited' }, 429);
+    }
+
+    let body: { displayName?: unknown };
+    try {
+      body = (await request.json()) as { displayName?: unknown };
+    } catch {
+      return jsonResponse({ error: 'invalid_json' }, 400);
+    }
+
+    const displayName = sanitizeNickname(body.displayName, 'Guest');
+    const knockId = generatePeerId();
+    const knockToken = generateSecretToken(24); // 192 bits entropy
+    const tokenHash = await sha256Hex(knockToken);
+    const expiresAt = Math.min(now + KNOCK_TTL_MS, rawMeta.expiresAt);
+
+    const record: KnockRecord = {
+      knockId,
+      roomCode: rawMeta.roomCode,
+      displayName,
+      tokenHash,
+      createdAt: now,
+      expiresAt,
+      status: 'pending',
+    };
+    await this.ctx.storage.put(`${KNOCK_PREFIX}${knockId}`, record);
+    this.knockBurstTimestamps.push(now);
+
+    // Notify ONLY the host socket(s) of the pending knock.
+    const hostFrame: ServerSignalingMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'knock-request',
+      roomCode: rawMeta.roomCode,
+      knockId,
+      displayName,
+      createdAt: now,
+      expiresAt,
+    };
+    for (const { ws, attachment } of this.getStudentSockets()) {
+      if (attachment.role === 'host') {
+        sendJson(ws, hostFrame);
+      }
+    }
+
+    const response: KnockRoomResponse = {
+      knockId,
+      knockToken,
+      expiresAt,
+    };
+    return jsonResponse(response, 201);
+  }
+
+  private async handleKnockStatus(request: Request, now: number): Promise<Response> {
+    const meta = await this.expireRoomIfNeeded(now);
+    if (!meta) {
+      const expired: KnockStatusResponse = { status: 'expired' };
+      return jsonResponse(expired, 200);
+    }
+
+    let body: { knockId?: unknown; knockToken?: unknown };
+    try {
+      body = (await request.json()) as { knockId?: unknown; knockToken?: unknown };
+    } catch {
+      return jsonResponse({ error: 'invalid_json' }, 400);
+    }
+
+    if (
+      typeof body.knockId !== 'string' ||
+      typeof body.knockToken !== 'string' ||
+      !isValidTicket(body.knockToken)
+    ) {
+      return jsonResponse({ error: 'invalid_knock_token' }, 403);
+    }
+
+    const knockKey = `${KNOCK_PREFIX}${body.knockId}`;
+    const record = await this.ctx.storage.get<KnockRecord>(knockKey);
+    if (!record) {
+      return jsonResponse({ error: 'knock_not_found' }, 404);
+    }
+
+    const candidateHash = await sha256Hex(body.knockToken);
+    if (!constantTimeEqual(candidateHash, record.tokenHash)) {
+      return jsonResponse({ error: 'invalid_knock_token' }, 403);
+    }
+
+    if (record.status === 'pending') {
+      if (now >= record.expiresAt) {
+        await this.ctx.storage.delete(knockKey);
+        const expired: KnockStatusResponse = { status: 'expired' };
+        return jsonResponse(expired, 200);
+      }
+      const pending: KnockStatusResponse = { status: 'pending', expiresAt: record.expiresAt };
+      return jsonResponse(pending, 200);
+    }
+
+    if (record.status === 'denied') {
+      await this.ctx.storage.delete(knockKey);
+      const denied: KnockStatusResponse = { status: 'denied' };
+      return jsonResponse(denied, 200);
+    }
+
+    // Approved: atomically consume record so replay is impossible.
+    await this.ctx.storage.delete(knockKey);
+    const approved = record.approvedSession;
+    if (!approved) {
+      const expired: KnockStatusResponse = { status: 'expired' };
+      return jsonResponse(expired, 200);
+    }
+    const response: KnockStatusResponse = {
+      status: 'approved',
+      roomCode: record.roomCode,
+      peerId: approved.peerId,
+      role: 'participant',
+      nickname: approved.nickname,
+      mode: approved.mode,
+      locked: approved.locked,
+      expiresAt: approved.expiresAt,
+      wsTicket: approved.wsTicket,
+      sessionToken: approved.sessionToken,
+    };
     return jsonResponse(response, 200);
   }
 
@@ -1089,6 +1290,23 @@ export class RoomDurableObject {
       });
 
       await this.broadcastPresence(record.roomCode);
+
+      if (record.role === 'host' && typeof this.ctx.storage.list === 'function') {
+        const pendingKnocks = await this.ctx.storage.list<KnockRecord>({ prefix: KNOCK_PREFIX });
+        for (const [, k] of pendingKnocks.entries()) {
+          if (k.status === 'pending' && now < k.expiresAt) {
+            sendJson(ws, {
+              v: PROTOCOL_VERSION,
+              type: 'knock-request',
+              roomCode: k.roomCode,
+              knockId: k.knockId,
+              displayName: k.displayName,
+              createdAt: k.createdAt,
+              expiresAt: k.expiresAt,
+            });
+          }
+        }
+      }
       return;
     }
 
@@ -1182,9 +1400,81 @@ export class RoomDurableObject {
         await this.broadcastPresence(meta.roomCode);
         return;
       }
+      case 'knock-decision': {
+        if (attachment.role !== 'host') {
+          sendError(ws, 'unauthorized_host_action', 'Only the host can approve or deny join requests.');
+          return;
+        }
+        const knockKey = `${KNOCK_PREFIX}${msg.knockId}`;
+        const record = await this.ctx.storage.get<KnockRecord>(knockKey);
+        if (!record || record.status !== 'pending' || now >= record.expiresAt) {
+          if (record && now >= record.expiresAt) {
+            await this.ctx.storage.delete(knockKey);
+          }
+          sendJson(ws, {
+            v: PROTOCOL_VERSION,
+            type: 'knock-resolved',
+            roomCode: meta.roomCode,
+            knockId: msg.knockId,
+            status: 'expired',
+          });
+          return;
+        }
+
+        if (msg.decision === 'deny') {
+          await this.ctx.storage.put(knockKey, { ...record, status: 'denied' } satisfies KnockRecord);
+          sendJson(ws, {
+            v: PROTOCOL_VERSION,
+            type: 'knock-resolved',
+            roomCode: meta.roomCode,
+            knockId: msg.knockId,
+            status: 'denied',
+          });
+          return;
+        }
+
+        // Re-check 4-student cap before minting session.
+        if (this.getStudentSockets().length >= MAX_ROOM_PARTICIPANTS) {
+          sendError(ws, 'room_full', 'Room has reached the maximum of 4 participants.');
+          return;
+        }
+
+        const peerId = generatePeerId();
+        const { wsTicket, sessionToken } = await this.issueSessionAndTicket({
+          peerId,
+          role: 'participant',
+          nickname: record.displayName,
+          roomCode: meta.roomCode,
+          roomExpiresAt: meta.expiresAt,
+          now,
+        });
+
+        await this.ctx.storage.put(knockKey, {
+          ...record,
+          status: 'approved',
+          approvedSession: {
+            peerId,
+            nickname: record.displayName,
+            mode: meta.mode ?? 'study',
+            locked: Boolean(meta.locked),
+            expiresAt: meta.expiresAt,
+            wsTicket,
+            sessionToken: sessionToken ?? '',
+          },
+        } satisfies KnockRecord);
+
+        sendJson(ws, {
+          v: PROTOCOL_VERSION,
+          type: 'knock-resolved',
+          roomCode: meta.roomCode,
+          knockId: msg.knockId,
+          status: 'approved',
+        });
+        return;
+      }
       case 'stage-set': {
-        if (attachment.role === 'companion' || (meta.mode !== 'hangout' && meta.mode !== 'call')) {
-          sendError(ws, 'invalid_field', 'Screen sharing requires Hangout or Video Call mode.');
+        if (attachment.role === 'companion') {
+          sendError(ws, 'invalid_field', 'Companions cannot claim the screen-share stage.');
           return;
         }
         // Only a transient socket flag. Disconnecting releases the slot automatically.

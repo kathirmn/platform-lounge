@@ -1,11 +1,16 @@
-import { useCallback, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { SquadStore, reactions, type SocialKind, type PeerInfo } from '@platform-lounge/protocol';
 import { watchScreen, type StudyPeerConnection, type Route } from '@platform-lounge/rtc';
 import { RouteBadge } from '../room/RouteBadge';
 import './hangout.css';
 
+const WatchTogetherStage = lazy(() =>
+  import('./WatchTogetherStage').then((m) => ({ default: m.WatchTogetherStage }))
+);
+
 interface Props {
   me: string;
+  isHost?: boolean;
   peers: readonly PeerInfo[];
   links: Map<string, StudyPeerConnection>;
   states: Record<string, string>;
@@ -15,6 +20,8 @@ interface Props {
   connected: boolean;
   speakingByPeer?: Readonly<Record<string, boolean>>;
   raisedHands?: Readonly<Record<string, boolean>>;
+  voiceMasterVolume?: number;
+  onVoiceMasterVolumeChange?: (volume: number) => void;
   claim(active: boolean): boolean;
   onFace(active: boolean): void;
 }
@@ -37,7 +44,23 @@ function Playback({ stream, audio = false }: { stream: MediaStream; audio?: bool
   </>;
 }
 
-export function HangoutWorkspace({ me, peers, links, states, routes, muted, presenter, speakingByPeer = {}, raisedHands = {}, claim, connected, onFace }: Props) {
+export function HangoutWorkspace({
+  me,
+  isHost = false,
+  peers,
+  links,
+  states,
+  routes,
+  muted,
+  presenter,
+  speakingByPeer = {},
+  raisedHands = {},
+  voiceMasterVolume = 1,
+  onVoiceMasterVolumeChange,
+  claim,
+  connected,
+  onFace,
+}: Props) {
   const [store] = useState(() => new SquadStore());
   const [, refresh] = useReducer(n => n + 1, 0);
   const [draft, setDraft] = useState('');
@@ -50,6 +73,7 @@ export function HangoutWorkspace({ me, peers, links, states, routes, muted, pres
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('motion');
   const [notice, setNotice] = useState('');
+  const [localWatchStreaming, setLocalWatchStreaming] = useState(false);
   const supported = !!navigator.mediaDevices?.getDisplayMedia;
 
   const accept = useCallback((id: string, kind: SocialKind, raw: unknown) => {
@@ -72,7 +96,7 @@ export function HangoutWorkspace({ me, peers, links, states, routes, muted, pres
     return true;
   }, [store]);
 
-  function send(kind: SocialKind, text: string) {
+  const send = useCallback((kind: SocialKind, text: string) => {
     const raw = JSON.stringify({ v: 1, messageId: crypto.randomUUID(), text, sentAt: Date.now() });
     if (!accept(me, kind, raw)) {
       setNotice('Please wait a few seconds before sending more.');
@@ -81,17 +105,32 @@ export function HangoutWorkspace({ me, peers, links, states, routes, muted, pres
     links.forEach(pc => pc.hangout.send(kind, raw));
     if (kind === 'hangout-chat') setDraft('');
     setNotice('');
-  }
+  }, [accept, links, me]);
 
   const stopScreen = useCallback((release = true) => {
     if (!display.current) return;
     releaseScreen.current?.();
     releaseScreen.current = null;
     display.current = null;
+    setLocalWatchStreaming(false);
     links.forEach(pc => pc.hangout.setDisplay(null));
     if (release) claim(false);
     refresh();
   }, [links, claim]);
+
+  const startLocalWatchStream = useCallback((stream: MediaStream): boolean => {
+    if (display.current) stopScreen(false);
+    if (!claim(true)) return false;
+    display.current = stream;
+    setLocalWatchStreaming(true);
+    releaseScreen.current = watchScreen(stream, () => {
+      releaseScreen.current = null;
+      stopScreen(true);
+    });
+    links.forEach(pc => pc.hangout.setDisplay(stream));
+    refresh();
+    return true;
+  }, [claim, links, stopScreen]);
 
   const stopCamera = useCallback(() => {
     camera.current?.getTracks().forEach(t => { t.onended = null; t.stop(); });
@@ -156,6 +195,7 @@ export function HangoutWorkspace({ me, peers, links, states, routes, muted, pres
       }
       if (isScreen) {
         display.current = stream;
+        setLocalWatchStreaming(false);
         track.contentHint = hint;
         releaseScreen.current = watchScreen(stream, () => {
           releaseScreen.current = null;
@@ -177,12 +217,14 @@ export function HangoutWorkspace({ me, peers, links, states, routes, muted, pres
   const featured = presenter && links.get(presenter)?.hangout;
   const main = presenter === me ? screen : featured && featured.stream('screen');
   const tab = featured && featured.stream('tab');
+  const showScreenStage = Boolean(presenter) && !localWatchStreaming;
+
   return <section className="lounge">
     <div className="action-row">
       <button className="btn btn-primary" disabled={!face && (busy || !connected)}
         onClick={() => face ? stopCamera() : void start(false)}>{face ? 'Camera off' : 'Turn on camera'}</button>
       <button className="btn btn-secondary" disabled={!screen && (!supported || !!presenter || busy || !connected)}
-        onClick={() => screen ? stopScreen() : void start(true)}>{screen ? 'Stop sharing' : 'Share screen / tab'}</button>
+        onClick={() => screen ? stopScreen() : void start(true)}>{screen && !localWatchStreaming ? 'Stop sharing' : 'Share screen / tab'}</button>
       <select aria-label="Screen quality" value={hint} disabled={busy} onChange={e => {
         const value = e.target.value;
         setHint(value);
@@ -197,10 +239,33 @@ export function HangoutWorkspace({ me, peers, links, states, routes, muted, pres
     </div>
     {!supported && <p>To share a screen or tab, join from a supported desktop browser. You can still watch here.</p>}
     {notice && <p role="status">{notice}</p>}
-    {presenter && <div className="featured"><strong>SHARING SCREEN</strong>
+    {showScreenStage && <div className="featured"><strong>SHARING SCREEN</strong>
       {main && <Playback stream={main}/>}
       {tab && <Playback stream={tab} audio/>}
     </div>}
+    {!showScreenStage && (
+      <Suspense fallback={<p className="muted-text">Loading Watch Together…</p>}>
+        <WatchTogetherStage
+          me={me}
+          isHost={isHost}
+          peers={peers}
+          links={links}
+          states={states}
+          connected={connected}
+          speakingByPeer={speakingByPeer}
+          chatMessages={store.messages}
+          floatingReactions={floating}
+          onSendReaction={(emoji) => send('hangout-reaction', emoji)}
+          onSendChat={(text) => send('hangout-chat', text)}
+          voiceMasterVolume={voiceMasterVolume}
+          onVoiceMasterVolumeChange={(vol) => onVoiceMasterVolumeChange?.(vol)}
+          onStartLocalVideoStream={startLocalWatchStream}
+          onStopLocalVideoStream={() => stopScreen(true)}
+          remoteLocalStream={featured ? featured.stream('screen') ?? null : null}
+          remoteLocalAudioStream={tab || null}
+        />
+      </Suspense>
+    )}
     <div className={presenter ? 'squad rail' : 'squad'}>
       {peers.map(p => {
         const self = p.peerId === me;

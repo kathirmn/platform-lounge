@@ -49,7 +49,7 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '8A', buildId: 'phase8a-20261230-01' });
+    expect(body).toMatchObject({ ok: true, phase: '8B', buildId: 'phase8b-20261230-01' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 

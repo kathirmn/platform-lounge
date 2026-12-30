@@ -1,0 +1,220 @@
+.watch-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 0.9rem;
+  background: var(--surface);
+}
+
+.watch-stage-theater {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  border-radius: 0;
+  border: none;
+  padding: 0;
+  background: #06080f;
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.watch-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.watch-stage-theater .watch-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 12;
+  padding: 0.85rem 1rem;
+  background: linear-gradient(180deg, rgba(6, 8, 15, 0.82), rgba(6, 8, 15, 0));
+  transition: opacity 0.25s ease;
+}
+
+.watch-stage-theater.watch-controls-hidden .watch-header,
+.watch-stage-theater.watch-controls-hidden .watch-theater-dock {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.watch-source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.watch-source-bar input[type='text'],
+.watch-source-bar input[type='url'] {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.watch-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0b1120;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.watch-stage-theater .watch-viewport {
+  flex: 1;
+  aspect-ratio: auto;
+  border-radius: 0;
+  height: 100dvh;
+}
+
+.watch-media {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  object-fit: contain;
+  background: #000;
+}
+
+.watch-empty {
+  color: #cbd5e1;
+  text-align: center;
+  padding: 1.5rem;
+  max-width: 440px;
+}
+
+.watch-autoplay-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: rgba(6, 8, 15, 0.72);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  color: #f8fafc;
+}
+
+.watch-floating-reactions {
+  position: absolute;
+  right: 1rem;
+  bottom: 4.5rem;
+  z-index: 11;
+  display: flex;
+  gap: 0.4rem;
+  pointer-events: none;
+  font-size: 1.75rem;
+}
+
+.watch-chat-overlay {
+  position: absolute;
+  top: 4rem;
+  right: 0.85rem;
+  bottom: 5.5rem;
+  width: min(320px, calc(100vw - 1.7rem));
+  z-index: 13;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(10px);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.watch-chat-overlay-log {
+  flex: 1;
+  overflow-y: auto;
+  font-size: 0.88rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.watch-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.watch-stage-theater .watch-theater-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+  padding: 0.85rem 1rem;
+  background: linear-gradient(0deg, rgba(6, 8, 15, 0.88), rgba(6, 8, 15, 0));
+  transition: opacity 0.25s ease;
+}
+
+.watch-stage-theater .watch-controls-bar {
+  background: rgba(15, 23, 42, 0.82);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+}
+
+.watch-mixer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.85rem;
+}
+
+.watch-mixer label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.watch-queue-drawer {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem;
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.watch-queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.watch-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.55rem;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.88rem;
+}

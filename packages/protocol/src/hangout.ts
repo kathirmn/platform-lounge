@@ -1,4 +1,4 @@
-export const reactions = ['👍', '🔥', '😂', '👏', '🎉', '❤️'] as const;
+export const reactions = ['👍', '🔥', '😂', '👏', '🎉', '❤️', '😮', '🍿'] as const;
 export type SocialKind = 'hangout-chat' | 'hangout-reaction';
 export interface SocialFrame {
   v: 1;

@@ -1532,3 +1532,68 @@ body {
   min-width: 50px;
   max-width: 120px;
 }
+
+/* Phase 8B — Waiting room knocks, Join by Code, and Study Mode Shared Screen Stage */
+.knock-host-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.9rem;
+}
+
+.knock-host-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--accent);
+  background: var(--surface-alt);
+}
+
+.join-code-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.study-screen-stage {
+  margin-bottom: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.study-screen-stage-expanded .study-screen-viewport {
+  min-height: 60dvh;
+}
+
+.study-screen-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.study-screen-viewport {
+  width: 100%;
+  background: #0b1120;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.study-screen-video {
+  width: 100%;
+  max-height: 68dvh;
+  object-fit: contain;
+  display: block;
+  background: #000;
+}

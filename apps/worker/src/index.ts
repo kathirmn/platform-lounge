@@ -15,6 +15,8 @@ export interface Env extends TurnEnv {
 
 const API_ROOM_SESSION_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/session$/;
 const API_ROOM_RECONNECT_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/reconnect$/;
+const API_ROOM_KNOCK_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/knock$/;
+const API_ROOM_KNOCK_STATUS_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/knock\/status$/;
 const API_ROOM_WS_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/ws$/;
 const API_COMPANION_PAIR_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/companion\/pair$/;
 const API_COMPANION_REDEEM_RE = /^\/api\/rooms\/([A-Za-z0-9]{4,16})\/companion\/redeem$/;
@@ -51,12 +53,12 @@ function withPrivacyHeaders(response: Response): Response {
 }
 
 /**
- * Phase 3A–3B Cloudflare Worker entrypoint.
+ * Phase 8B Cloudflare Worker entrypoint.
  *
- * Routes `/api/health` and `/api/rooms*` (including companion pairing/redemption)
- * to per-room SQLite-backed Durable Objects for WebSocket signaling, and serves
- * built SPA static assets for all other routes.
- * Never logs invite/pairing secrets, tickets, or raw client IP addresses.
+ * Routes `/api/health` and `/api/rooms*` (including companion pairing/redemption
+ * and room-code waiting-room knocks) to per-room SQLite-backed Durable Objects
+ * for WebSocket signaling, and serves built SPA static assets for all other routes.
+ * Never logs invite/pairing/knock secrets, tickets, or raw client IP addresses.
  */
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -73,11 +75,13 @@ export default {
         });
       }
 
-      // Reject any attempt to pass invite/pairing secrets or tickets via URL query params.
+      // Reject any attempt to pass invite/pairing/knock secrets or tickets via URL query params.
       if (
         hasQuerySecret(url) ||
         url.searchParams.has('ticket') ||
-        url.searchParams.has('pairingSecret')
+        url.searchParams.has('pairingSecret') ||
+        url.searchParams.has('knockToken') ||
+        url.searchParams.has('sessionToken')
       ) {
         return apiError('secret_in_query_forbidden', 400);
       }
@@ -137,6 +141,36 @@ export default {
         }
         const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
         const response = await stub.fetch('https://room.internal/internal/reconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: request.body,
+        });
+        return withPrivacyHeaders(response);
+      }
+
+      const knockMatch = API_ROOM_KNOCK_RE.exec(url.pathname);
+      if (knockMatch && request.method === 'POST') {
+        const roomCode = (knockMatch[1] ?? '').toUpperCase();
+        if (!isValidRoomCode(roomCode)) {
+          return apiError('invalid_room_code', 400);
+        }
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        const response = await stub.fetch('https://room.internal/internal/knock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: request.body,
+        });
+        return withPrivacyHeaders(response);
+      }
+
+      const knockStatusMatch = API_ROOM_KNOCK_STATUS_RE.exec(url.pathname);
+      if (knockStatusMatch && request.method === 'POST') {
+        const roomCode = (knockStatusMatch[1] ?? '').toUpperCase();
+        if (!isValidRoomCode(roomCode)) {
+          return apiError('invalid_room_code', 400);
+        }
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        const response = await stub.fetch('https://room.internal/internal/knock/status', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: request.body,

@@ -108,6 +108,7 @@ export type ClientSignalingMessage =
   | { v: 1; type: 'room-mode-set'; roomCode: string; mode: RoomMode }
   | { v: 1; type: 'room-lock-set'; roomCode: string; locked: boolean }
   | { v: 1; type: 'peer-kick'; roomCode: string; targetPeerId: string }
+  | { v: 1; type: 'knock-decision'; roomCode: string; knockId: string; decision: 'approve' | 'deny' }
   | { v: 1; type: 'stage-set'; roomCode: string; active: boolean }
   | RelayPolicyMessage
   | ClientTurnFallbackRequestMessage
@@ -280,6 +281,24 @@ export interface ServerTurnDeniedMessage {
   readonly message: string;
 }
 
+export interface ServerKnockRequestMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'knock-request';
+  readonly roomCode: string;
+  readonly knockId: string;
+  readonly displayName: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+
+export interface ServerKnockResolvedMessage {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'knock-resolved';
+  readonly roomCode: string;
+  readonly knockId: string;
+  readonly status: 'approved' | 'denied' | 'expired';
+}
+
 export type ServerSignalingMessage =
   | RelayPolicyMessage
   | ServerTurnCredentialsMessage
@@ -287,6 +306,8 @@ export type ServerSignalingMessage =
   | ServerAuthenticatedMessage
   | ServerPresenceMessage
   | ServerKickedMessage
+  | ServerKnockRequestMessage
+  | ServerKnockResolvedMessage
   | ServerOfferMessage
   | ServerAnswerMessage
   | ServerIceMessage
@@ -329,6 +350,28 @@ export interface ReconnectSessionResponse {
   readonly wsTicket: string;
 }
 
+export interface KnockRoomResponse {
+  readonly knockId: string;
+  readonly knockToken: string;
+  readonly expiresAt: number;
+}
+
+export type KnockStatusResponse =
+  | { readonly status: 'pending'; readonly expiresAt: number }
+  | { readonly status: 'denied' | 'expired' }
+  | {
+      readonly status: 'approved';
+      readonly roomCode: string;
+      readonly peerId: string;
+      readonly role: 'participant';
+      readonly nickname: string;
+      readonly mode: RoomMode;
+      readonly locked: boolean;
+      readonly expiresAt: number;
+      readonly wsTicket: string;
+      readonly sessionToken: string;
+    };
+
 export type ClientMessageParseResult =
   | { readonly ok: true; readonly message: ClientSignalingMessage }
   | { readonly ok: false; readonly code: SignalingErrorCode; readonly message: string };
@@ -352,6 +395,10 @@ const FORBIDDEN_TYPES = new Set([
   'chunk',
   'study-timer',
   'raise-hand',
+  'watch-sync',
+  'watch-queue',
+  'watch-ping',
+  'watch-pong',
 ]);
 
 const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> = {
@@ -363,6 +410,7 @@ const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> 
   'room-mode-set': new Set(['v','type','roomCode','mode']),
   'room-lock-set': new Set(['v', 'type', 'roomCode', 'locked']),
   'peer-kick': new Set(['v', 'type', 'roomCode', 'targetPeerId']),
+  'knock-decision': new Set(['v', 'type', 'roomCode', 'knockId', 'decision']),
   'stage-set': new Set(['v','type','roomCode','active']),
   'relay-policy': new Set(['v', 'type', 'roomCode', 'policy']),
   'wake-probe': new Set(['v', 'type', 'roomCode']),
@@ -487,6 +535,7 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
     parsed.type !== 'room-mode-set' &&
     parsed.type !== 'room-lock-set' &&
     parsed.type !== 'peer-kick' &&
+    parsed.type !== 'knock-decision' &&
     parsed.type !== 'stage-set' &&
     parsed.type !== 'relay-policy' &&
     parsed.type !== 'wake-probe' &&
@@ -576,6 +625,23 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
       return {
         ok: true,
         message: { v: 1, type: 'peer-kick', roomCode, targetPeerId: parsed.targetPeerId },
+      };
+    case 'knock-decision':
+      if (
+        !isValidPeerId(parsed.knockId) ||
+        (parsed.decision !== 'approve' && parsed.decision !== 'deny')
+      ) {
+        return { ok: false, code: 'invalid_field', message: 'Invalid knock decision.' };
+      }
+      return {
+        ok: true,
+        message: {
+          v: 1,
+          type: 'knock-decision',
+          roomCode,
+          knockId: parsed.knockId,
+          decision: parsed.decision,
+        },
       };
     case 'stage-set':
       if (typeof parsed.active !== 'boolean') {
@@ -792,6 +858,8 @@ export function parseServerSignalingMessage(raw: string): ServerSignalingMessage
     case 'authenticated':
     case 'presence':
     case 'kicked':
+    case 'knock-request':
+    case 'knock-resolved':
     case 'offer':
     case 'answer':
     case 'ice':

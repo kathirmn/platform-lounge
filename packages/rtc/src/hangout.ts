@@ -34,7 +34,7 @@ export class FaceLadder {
 }
 
 type Slot = 'face' | 'screen' | 'tab';
-type Channels = Record<SocialKind | 'state', RTCDataChannel>;
+type Channels = Record<SocialKind | 'state' | 'watch', RTCDataChannel>;
 export type MediaState = { muted: boolean; face: boolean };
 
 // The mesh shares a single camera. Only raise capture cost when all paths qualify.
@@ -81,6 +81,8 @@ export class HangoutLink {
   private streams = new Map<Slot, MediaStream>();
   onChange?: () => void;
   onSocial?: (kind: SocialKind, data: unknown) => void;
+  onWatch?: (data: unknown) => void;
+  onWatchOpen?: () => void;
   remote: MediaState = { muted: true, face: false };
 
   constructor(private readonly pc: RTCPeerConnection) {}
@@ -104,9 +106,14 @@ export class HangoutLink {
       negotiated: true, id: 62, ordered: false, maxRetransmits: 0,
     });
     const state = this.pc.createDataChannel('hangout-state', { negotiated: true, id: 64 });
-    this.channels = { 'hangout-chat': chat, 'hangout-reaction': reaction, state };
+    const watch = this.pc.createDataChannel('hangout-watch', {
+      negotiated: true, id: 66, ordered: true,
+    });
+    this.channels = { 'hangout-chat': chat, 'hangout-reaction': reaction, state, watch };
     chat.onmessage = (e) => this.onSocial?.('hangout-chat', e.data);
     reaction.onmessage = (e) => this.onSocial?.('hangout-reaction', e.data);
+    watch.onopen = () => this.onWatchOpen?.();
+    watch.onmessage = (e) => this.onWatch?.(e.data);
     state.onopen = () => this.announce();
     state.onmessage = (e) => {
       if (typeof e.data !== 'string' || !/^[01]{2}$/.test(e.data)) return;
@@ -154,6 +161,16 @@ export class HangoutLink {
     const ch = this.channels?.[kind];
     if (ch?.readyState !== 'open' || ch.bufferedAmount > 32768) return;
     try { ch.send(raw); } catch { /* A closing link never queues social traffic. */ }
+  }
+  sendWatch(raw: string): boolean {
+    const ch = this.channels?.watch;
+    if (ch?.readyState !== 'open' || ch.bufferedAmount > 65536) return false;
+    try {
+      ch.send(raw);
+      return true;
+    } catch {
+      return false;
+    }
   }
   private announce() {
     const ch = this.channels?.state;

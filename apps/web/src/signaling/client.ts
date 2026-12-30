@@ -6,10 +6,14 @@ import {
   type CreateRoomResponse,
   type ExchangeSessionResponse,
   type IceCandidatePayload,
+  type KnockRoomResponse,
+  type KnockStatusResponse,
   type PeerInfo,
   type PeerRole,
   type ReconnectSessionResponse,
   type RoomMode,
+  type ServerKnockRequestMessage,
+  type ServerKnockResolvedMessage,
   type ServerSignalingMessage,
   type SignalingErrorCode,
   type TurnFallbackReason,
@@ -41,6 +45,8 @@ export interface SignalingCallbacks {
     locked: boolean
   ): void;
   onKicked?(reason: string): void;
+  onKnockRequest?(request: ServerKnockRequestMessage): void;
+  onKnockResolved?(resolved: ServerKnockResolvedMessage): void;
   onWakeAck(info: { doInstanceId: string; rosterCount: number }): void;
   onSignal?(message: Extract<ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>): void;
   onCompanionPaired?(info: {
@@ -110,6 +116,34 @@ export async function requestReconnectTicket(
     body: JSON.stringify({ sessionToken }),
   });
   return parseJsonOrThrow<ReconnectSessionResponse>(response);
+}
+
+export async function knockRoom(
+  roomCode: string,
+  displayName: string
+): Promise<KnockRoomResponse> {
+  const response = await fetch(`/api/rooms/${encodeURIComponent(roomCode.toUpperCase())}/knock`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayName }),
+  });
+  return parseJsonOrThrow<KnockRoomResponse>(response);
+}
+
+export async function pollKnockStatus(
+  roomCode: string,
+  knockId: string,
+  knockToken: string
+): Promise<KnockStatusResponse> {
+  const response = await fetch(
+    `/api/rooms/${encodeURIComponent(roomCode.toUpperCase())}/knock/status`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ knockId, knockToken }),
+    }
+  );
+  return parseJsonOrThrow<KnockStatusResponse>(response);
 }
 
 export async function requestCompanionPair(
@@ -236,6 +270,12 @@ export class SignalingClient {
           this.clearReconnectTimer();
           this.callbacks.onKicked?.(msg.reason);
           this.callbacks.onConnectionStateChange('disconnected');
+          break;
+        case 'knock-request':
+          this.callbacks.onKnockRequest?.(msg);
+          break;
+        case 'knock-resolved':
+          this.callbacks.onKnockResolved?.(msg);
           break;
         case 'wake-ack':
           this.callbacks.onWakeAck({
@@ -377,6 +417,20 @@ export class SignalingClient {
         type: 'peer-kick',
         roomCode: this.roomCode,
         targetPeerId,
+      })
+    );
+    return true;
+  }
+
+  public sendKnockDecision(knockId: string, decision: 'approve' | 'deny'): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'knock-decision',
+        roomCode: this.roomCode,
+        knockId,
+        decision,
       })
     );
     return true;
