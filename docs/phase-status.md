@@ -647,3 +647,23 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 
 
+
+### Phase 9B • Bounded layouts, exclusive scenes and regression fixes
+
+- Status — PENDING. Automated local and deployed checks are recorded below. Visual sign-off by the owner and all physical-device checks are PENDING.
+- Revision and files — `540e9d0` (refactor, work in progress) then `116feff` on `main`, build `phase9b-20261230-01`. `116feff` fixes the retake label, restores the offline PDF preload, puts Raise Hand back on phones, keeps the dock reachable under dialogs, adds Close/Show drafts to the tray, and corrects stale IDs and helpers in the Phase 6, 7A and 8B browser tests.
+- Actual commands and exit codes (serial, on the `116feff` app code) —
+  - `npm run lint`, `npm run build`, `npm run typecheck` → `0`; `npm run test` → `0` (211/211, 43 files); `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` → `0`
+  - `npx playwright test --workers=1` → `1` (31/32). The Phase 7A test helper closed an already open chat drawer. After a test-only fix, `npx eslint .` → `0` and `phase7a.spec.ts --repeat-each=3` → `0` (3/3). The full 32-test run was not repeated.
+  - `git push origin main` → `0`. `GET /api/health` → `{"ok":true,"phase":"9B","buildId":"phase9b-20261230-01","turnProvider":"cloudflare","turnConfigured":true}`; the live bundle name matched the local build. The build ID is the same as `540e9d0`, so the bundle name is what identifies `116feff`.
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase9.spec.ts --workers=1` → `0` (1/1). Direct-only, no relay fallback requested.
+- Device, OS, browser and network — Linux, Node `v22.23.4`, Playwright Chromium with fake cameras, one machine. Screenshots at `1440×900` and `390×844`. Not a real-device result.
+- Geometry — 21 captures across Common Lounge, StudyLounge (deck, hand raised, draft tray, Show drafts), Companion, Hangout (playing, Theater), PrivateTime and Offline Vault. The page had no horizontal scroll in any capture, and no vertical scroll except Companion at desktop width (`1449/900`). The dock had no scroll overflow. Offline Vault on phones has a `404/390` header with one button off screen. Screenshots and the PDF report are kept outside the repository.
+- Open visual defects —
+  - Phone, hand raised: every dock label is cut off. Introduced by `116feff`.
+  - Phone, StudyLounge header: the Hangout mode switch is clipped.
+  - Phone, Offline Vault: header overflow as above, and the bottom page controls wrap past the edge.
+  - Phone, PrivateTime: the self-view tile covers the other tile's controls.
+- Failure paths and limits — Scroll metrics alone did not catch the cut-off dock labels, because the buttons shrink. A page reload still loses unpublished drafts.
+- Missing evidence, real devices — PENDING: everything listed for Phases 8B and 9, including camera, torch, QR pairing, portrait PiP, reduced motion, theater chat and offline PDF on Android Chrome and iPhone Safari. Earlier physical checks remain open.
+- Rollback and next step — Revert `116feff` for the fixes, or `116feff` and `540e9d0` to return to Phase 9. Next: fix the phone defects above, owner visual sign-off, then real-device checks.
