@@ -10,7 +10,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [ ] Phase 3 — Pair the phone as a private accessory (`PENDING` — 3A–3D local & live deployed automated checks pass; awaiting single combined physical phone + laptop check)
 - [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
 - [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5D local & live deployed automated checks pass; awaiting real-device 5G+ ↔ Wi-Fi TURN recovery and the physical 4-device Wi-Fi check)
-- [ ] Phase 6 — Scan a set of pages and pilot the app
+- [ ] Phase 6 — Scan a set of pages and pilot the app (`PENDING` — 6A–6C local & live deployed automated checks pass; awaiting real-device checks and the 6D campus pilot)
 - [ ] Phase 7 — Expand only after repeat use
 
 ---
@@ -370,3 +370,31 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 
 - Status — PENDING. Physical 5G+ TURN & 4-device checks still pending — proceeding with Phase 6A–6C code build first.
 - Why this is recorded — The phase guide asks for a Phase 5 PASS before Phase 6. The owner chose to build 6A–6C first. No real-device results were supplied, so Phases 3, 4 and 5 stay `PENDING`, and nothing below changes that.
+
+### Phase 6A–6C • Batch deck, live desk & recovery
+
+- Status — PENDING for Phase 6 as a whole. Technical automated checks, local and live: PASS. Real-device checks and the 6D pilot have not started and are tracked separately below.
+- Revision and files — `05183f8` on `main`, build `phase6ac-20261230-01`. New: `packages/ink/src/deck.ts`, `packages/rtc/src/liveDesk.ts`, `apps/web/src/deck`, `apps/web/src/desk-camera`, `docs/pilot/pilot-scorecard.md`, `tests/e2e/phase6.spec.ts` and unit tests. Changed: room hook and panels, phone view, PDF builder, camera controller, companion protocol, both connection classes. The Worker changed only in `buildInfo.ts`; no migration changed.
+- Actual commands and exit codes (run serially) —
+  - First gate run: `npm run lint` → `1` (three unused parameters in unit test files); every other step → `0`. After the fix, with a byte-identical web bundle: `npm run lint` → `0`; `npm run build` → `0`; `npm run typecheck` → `0`; `npm run test` → `0` (153/153, 25 files); `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` → `0`
+  - `npx playwright test --workers=1` → `0` (19/19, Phase 0–6C), run before the lint fix and the test fix below
+  - `phase6.spec.ts --repeat-each=2` → `1` (5/6). The recovery test expected the laptop to stop in the same instant the phone went into the background, before the phone's message could arrive. Only the test was changed: it now checks that the phone cuts its picture at once and lets the laptop follow. That test then passed 5/5.
+  - `git push origin main` → `0`; health → `{"ok":true,"phase":"6A-6C","buildId":"phase6ac-20261230-01","turnConfigured":false}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase6.spec.ts --workers=1` → `0` (3/3). Relays are off in production, so no metered grant was used.
+- Device, OS, browser and network — Ubuntu 24.04.5, Node `v22.23.4`, Playwright `1.66.1` Chromium 161, one machine, fake cameras, simulated torch. Not a real-device result.
+- Expected outcome and observed result —
+  - Deck: five drafts stayed private until published. A classmate who dropped on page 3 of 5 received only pages 3–5 after rejoining. Retaking page 3 changed only its revision and ink.
+  - PDF: five pages in order plus follow-up sheets, built and saved offline as a valid `%PDF-`, with no names, room code, secret or file names.
+  - Live desk: started only on request, with a detail hint and at most 10 fps. Stop, Sketch Pad, closing the deck and unpairing each left no outgoing video, and frames received by the classmate stopped increasing. The simulated torch was off afterwards wherever it had been switched on.
+  - Recovery: pages, ink, drafts, role and mute choice survived a dropped socket. The camera and live desk stayed off until started again. Denied permission and backgrounding showed a way to continue.
+- Privacy and failure-path checks — No study payloads in signaling. Zero console errors before the deliberate offline step, and `0px` horizontal overflow at `1280×800` and `390×844`.
+- Decisions and limits —
+  - Any student may add pages or go live. A room holds five pages in total and one live desk. Only a page's publisher can retake, move or remove it.
+  - Pages live in memory only. Reloading or closing the tab loses them.
+  - A phone or owner that loses the room connection must pair again with a new QR code. The phone camera turns off.
+  - If two students edit the same notes while disconnected, those edits are not merged.
+  - The step-down on loss, CPU pressure and weak upload is unit tested with supplied statistics, not on a real weak network. Browsers expose no temperature reading, so heat is detected only through CPU pressure.
+- Earlier phase regressions — None. The health assertion in `phase5cd.spec.ts` now expects `6A-6C`.
+- Missing evidence, real devices — PENDING: the scenario table in Part 1 of `docs/pilot/pilot-scorecard.md` on Android Chrome, iPhone Safari and a laptop, over Wi-Fi and mobile data, including a real torch, 1080p on a real local link and phone heat. The Phase 3–5 physical checks are also still open.
+- Missing evidence, Phase 6D pilot — PENDING: three rehearsal groups, then 10–12 campus groups. No group has been observed.
+- Rollback and next selectable step — Revert `05183f8`. Next: real-device checks, then Phase 6D rehearsals. Phase 7 was not started and needs the pilot evidence and explicit selection.
