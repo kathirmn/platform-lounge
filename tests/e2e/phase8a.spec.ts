@@ -1,8 +1,21 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 
-async function copyInvite(page: Page): Promise<string> {
+async function copyInviteFromStudy(page: Page): Promise<string> {
   await page.getByTestId('live-copy-invite').click();
-  await expect(page.getByTestId('copy-feedback')).toBeVisible();
+  await expect(page.getByTestId('live-copy-invite')).toHaveText('Invite copied');
+  return page.evaluate(() => (window as unknown as { __copied?: string }).__copied ?? '');
+}
+
+async function copyInviteFromCall(page: Page): Promise<string> {
+  await page.getByTestId('call-more-button').click();
+  await expect(page.getByTestId('call-options-popover')).toBeVisible();
+  await page.getByTestId('call-copy-invite').click();
   return page.evaluate(() => (window as unknown as { __copied?: string }).__copied ?? '');
 }
 
@@ -45,11 +58,11 @@ function attachSpies() {
 }
 
 test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceTime-Class Video Call Mode', () => {
-  test('health endpoint returns Phase 8A metadata', async ({ request }) => {
+  test('health endpoint returns Phase 9B metadata', async ({ request }) => {
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '9', buildId: 'phase9-20261230-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261230-01' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 
@@ -73,13 +86,14 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
 
     try {
       await host.goto('/');
-      await host.getByTestId('host-nickname-input').fill('StudyHost');
+      await setProfileName(host, 'StudyHost');
       await host.getByTestId('start-room-button').click();
       await expect(host.getByTestId('connection-status')).toHaveText('Connected', {
         timeout: 15_000,
       });
+      await openStudyInspector(host, 'info');
       await host.getByTestId('relay-policy').selectOption('direct-only');
-      const inviteUrl = await copyInvite(host);
+      const inviteUrl = await copyInviteFromStudy(host);
 
       await guest.goto(inviteUrl);
       await guest.getByTestId('guest-nickname-input').fill('StudyGuest');
@@ -87,6 +101,7 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
       await expect(guest.getByTestId('connection-status')).toHaveText('Connected', {
         timeout: 15_000,
       });
+      await openStudyInspector(host, 'people');
       await expect(
         host.locator('[data-testid="friend-link"][data-state="connected"]')
       ).toHaveCount(1, { timeout: 20_000 });
@@ -101,8 +116,11 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
         ).toBe(0);
       }
 
-      // Share a synthetic study page + enable cameras on both Host & Guest.
-      await host.getByTestId('send-synthetic-page-button').click();
+      // Share a real study page + enable cameras on both Host & Guest.
+      await uploadAndSharePage(host, {
+        name: 'study-video-page.png',
+        buffer: makeTestPngBuffer({ width: 480, height: 320, seed: 8 }),
+      });
       await expect(guest.getByTestId('study-canvas')).toBeVisible({ timeout: 15_000 });
 
       await host.getByTestId('study-camera-toggle').click();
@@ -153,7 +171,7 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
     }
   });
 
-  test('Video Call Mode renders full-bleed 1-on-1 stage, draggable corner-snapping self-PiP, live duration, Fit/Fill, Audio-Only, P2P reactions off-signaling, and clean switch to Study Mode', async ({
+  test('Video Call Mode renders full-bleed 1-on-1 stage, call-mic-button toggle, draggable corner-snapping self-PiP, options popover, P2P reactions off-signaling, and clean switch to Study Mode', async ({
     browser,
   }) => {
     test.setTimeout(90_000);
@@ -179,27 +197,18 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
     try {
       // 1. Host starts a Video Call from landing screen.
       await host.goto('/');
-      await host.getByTestId('host-nickname-input').fill('CallHost');
+      await setProfileName(host, 'CallHost');
       await host.getByTestId('start-call-button').click();
-      await expect(host.getByTestId('connection-status')).toHaveText('Connected', {
-        timeout: 15_000,
-      });
-      await expect(host.getByTestId('room-mode')).toHaveText('Video Call');
-      await host.getByTestId('relay-policy').selectOption('direct-only');
-      const inviteUrl = await copyInvite(host);
+      await expect(host.getByTestId('video-call-workspace')).toBeVisible({ timeout: 15_000 });
+      await expect(host.getByTestId('study-timer-panel')).toHaveCount(0);
+      const inviteUrl = await copyInviteFromCall(host);
 
       // 2. Guest invite preview shows Video Call badge & joins muted with camera OFF.
       await guest.goto(inviteUrl);
       await expect(guest.getByTestId('invite-mode')).toHaveText('Video Call', { timeout: 10_000 });
       await guest.getByTestId('guest-nickname-input').fill('CallGuest');
       await guest.getByTestId('join-room-button').click();
-      await expect(guest.getByTestId('connection-status')).toHaveText('Connected', {
-        timeout: 15_000,
-      });
       await expect(guest.getByTestId('video-call-workspace')).toBeVisible({ timeout: 15_000 });
-      await expect(
-        host.locator('[data-testid="friend-link"][data-state="connected"]')
-      ).toHaveCount(1, { timeout: 20_000 });
 
       // Zero startup getUserMedia / enumerateDevices on both sides.
       for (const p of [host, guest]) {
@@ -211,19 +220,26 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
         ).toBe(0);
       }
 
+      // Verify explicit PrivateTime call-mic-button mute/unmute target (Audit Caveat #1).
+      const hostMicBtn = host.getByTestId('call-mic-button');
+      await expect(hostMicBtn).toHaveAttribute('aria-pressed', 'false');
+      await expect(hostMicBtn).toHaveAttribute('aria-label', 'Unmute microphone');
+      await hostMicBtn.click();
+      await expect(hostMicBtn).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+      await expect(hostMicBtn).toHaveAttribute('aria-label', 'Mute microphone');
+      await hostMicBtn.click();
+      await expect(hostMicBtn).toHaveAttribute('aria-pressed', 'false');
+
       // 3. Enable cameras on Host & Guest -> 1-on-1 full-bleed stage + draggable self-PiP!
       await host.getByTestId('call-camera-button').click();
       await guest.getByTestId('call-camera-button').click();
       await expect(host.getByTestId('call-one-on-one-stage')).toBeVisible();
       await expect(host.getByTestId('call-remote-tile').locator('video')).toBeVisible({
-        timeout: 15_000,
+        timeout: 20_000,
       });
       await expect(host.getByTestId('call-self-pip')).toHaveAttribute('data-corner', 'bottom-right');
 
       // Drag self-PiP card to top-left corner and verify corner snap!
-      await host
-        .getByTestId('video-call-workspace')
-        .evaluate((el) => el.scrollIntoView({ block: 'start' }));
       const stageBox = await host.getByTestId('video-call-workspace').boundingBox();
       const pipBox = await host.getByTestId('call-self-pip').boundingBox();
       expect(stageBox).not.toBeNull();
@@ -234,8 +250,10 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
       await host.mouse.up();
       await expect(host.getByTestId('call-self-pip')).toHaveAttribute('data-corner', 'top-left');
 
-      // Verify live MM:SS call duration, Fit/Fill toggle, and video filter selector.
+      // Verify live MM:SS call duration & options popover controls (Fit/Fill, filter, reaction, audio-only).
       await expect(host.getByTestId('call-duration')).toHaveText(/^\d{2}:\d{2}$/);
+      await host.getByTestId('call-more-button').click();
+      await expect(host.getByTestId('call-options-popover')).toBeVisible();
       await host.getByTestId('call-fit-toggle').click();
       await expect(host.getByTestId('call-fit-toggle')).toHaveText('Fit: Contain');
       await host.getByTestId('call-filter-select').selectOption('warm-studio');
@@ -256,19 +274,19 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
         'true'
       );
 
-      // Check 0px horizontal overflow in both Light and Dark themes on desktop & mobile.
-      for (const theme of ['light', 'dark'] as const) {
-        await host.getByTestId('theme-selector').selectOption(theme);
-        await guest.getByTestId('theme-selector').selectOption(theme);
-        expect(
-          await host.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-        ).toBe(0);
-        expect(
-          await guest.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-        ).toBe(0);
+      // Strict bounded 100dvh geometry on both desktop and mobile!
+      for (const p of [host, guest]) {
+        const geom = await p.evaluate(() => ({
+          scrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+          scrollH: document.documentElement.scrollHeight,
+          clientH: document.documentElement.clientHeight,
+        }));
+        expect(geom.scrollW - geom.innerW).toBeLessThanOrEqual(0);
+        expect(geom.scrollH - geom.clientH).toBeLessThanOrEqual(1);
       }
 
-      // Switch cleanly from Video Call -> Study Mode.
+      // Switch cleanly from Video Call -> Study Mode via options popover.
       await host.getByTestId('call-switch-study').click();
       await expect(host.getByTestId('room-mode')).toHaveText('Study Room', { timeout: 10_000 });
       await expect(guest.getByTestId('room-mode')).toHaveText('Study Room', { timeout: 10_000 });

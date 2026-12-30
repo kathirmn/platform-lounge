@@ -169,15 +169,17 @@ describe('Phase 7B — Offline Study Vault', () => {
         pages: [makeSamplePage()],
       })!;
       const onClose = vi.fn();
+      const onDelete = vi.fn();
       const { getByTestId, unmount } = render(
-        createElement(VaultDeckViewer, { deck, onClose })
+        createElement(VaultDeckViewer, { deck, onClose, onDelete })
       );
 
       await waitFor(() => {
         expect(created).toHaveLength(1);
       });
 
-      // Toggle follow-up answer works offline.
+      // Open Notes panel (collapsed on narrow viewports) and toggle follow-up answer offline.
+      fireEvent.click(getByTestId('vault-toggle-notes'));
       fireEvent.click(getByTestId('vault-toggle-answer'));
       expect(getByTestId('vault-followup-answer').textContent).toContain('4');
 

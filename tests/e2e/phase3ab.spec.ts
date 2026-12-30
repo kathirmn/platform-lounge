@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openStudyInspector, setProfileName } from './helpers/phase9b';
 
 async function installCompanionSpies(page: Page) {
   await page.addInitScript(() => {
@@ -68,7 +69,8 @@ test.describe('Phase 3A-3B companion pairing and private camera control', () => 
       }
     });
 
-    await ownerPage.getByTestId('host-nickname-input').fill('Alice');
+    await ownerPage.goto('/');
+    await setProfileName(ownerPage, 'Alice');
     await ownerPage.getByTestId('start-room-button').click();
     await expect(ownerPage.getByTestId('connection-status')).toHaveText('Connected');
 
@@ -82,9 +84,11 @@ test.describe('Phase 3A-3B companion pairing and private camera control', () => 
     await classmatePage.getByTestId('guest-nickname-input').fill('Bob');
     await classmatePage.getByTestId('join-room-button').click();
     await expect(classmatePage.getByTestId('connection-status')).toHaveText('Connected');
+    await openStudyInspector(ownerPage, 'people');
     await expect(ownerPage.getByTestId('roster-list')).toContainText('Bob');
 
     // 2. Owner generates pairing QR (pure client-side SVG — zero external requests)
+    await openStudyInspector(ownerPage, 'phone');
     await ownerPage.getByTestId('pair-phone-button').click();
     await expect(ownerPage.getByTestId('companion-qr-card')).toBeVisible();
     await expect(ownerPage.locator('[data-testid="companion-qr-svg"] svg')).toBeVisible();
@@ -158,6 +162,7 @@ test.describe('Phase 3A-3B companion pairing and private camera control', () => 
     expect(ownerPreviewTracks.audioCount).toBe(0);
 
     // Classmate sees NO companion preview and student roster remains 2/4
+    await openStudyInspector(classmatePage, 'people');
     await expect(classmatePage.getByTestId('owner-companion-preview')).toHaveCount(0);
     await expect(classmatePage.getByTestId('roster-list').locator('li')).toHaveCount(2);
 

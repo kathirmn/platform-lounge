@@ -1,5 +1,11 @@
 import fs from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 
 /*
  * Relay flows use mock credentials that point at loopback, so no TURN server is ever contacted.
@@ -130,9 +136,10 @@ test.describe('Phase 5C-5D relay fallback and budget guard', () => {
 
   async function host(entry: Student, origin: string) {
     await entry.page.goto(origin + '/');
-    await entry.page.getByTestId('host-nickname-input').fill('Owner');
+    await setProfileName(entry.page, 'Owner');
     await entry.page.getByTestId('start-room-button').click();
     await expect(entry.page.getByTestId('connection-status')).toHaveText('Connected');
+    await openStudyInspector(entry.page, 'people');
     return copy(entry.page, 'live-copy-invite');
   }
   async function join(entry: Student, invite: string, name: string) {
@@ -140,16 +147,19 @@ test.describe('Phase 5C-5D relay fallback and budget guard', () => {
     await entry.page.getByTestId('guest-nickname-input').fill(name);
     await entry.page.getByTestId('join-room-button').click();
     await expect(entry.page.getByTestId('connection-status')).toHaveText('Connected');
+    await openStudyInspector(entry.page, 'people');
   }
   async function pair(owner: Student, phone: Student) {
+    await openStudyInspector(owner.page, 'phone');
     await owner.page.getByTestId('pair-phone-button').click();
     await phone.page.goto(await copy(owner.page, 'copy-pairing-link'));
     await phone.page.getByTestId('companion-approve-button').click();
+    await openStudyInspector(owner.page, 'people');
   }
 
   test('health reports the build and only a non-secret relay flag', async ({ request }) => {
     const body = await (await request.get('/api/health')).json();
-    expect(body).toMatchObject({ ok: true, phase: '9' });
+    expect(body).toMatchObject({ ok: true, phase: '9B' });
     expect(typeof body.turnConfigured).toBe('boolean');
     expect(Object.keys(body).sort()).toEqual(['buildId', 'ok', 'phase', 'turnConfigured', 'turnProvider']);
   });
@@ -215,12 +225,14 @@ test.describe('Phase 5C-5D relay fallback and budget guard', () => {
 
     // Same again for the private phone link.
     await pair(owner, phone);
+    await openStudyInspector(owner.page, 'phone');
     await expect(phone.page.getByTestId('companion-link-state')).toHaveText('Live', { timeout: 30_000 });
     await expect(owner.page.getByTestId('remote-shutter-button')).toBeEnabled({ timeout: 10_000 });
     for (const area of [phone.page.getByTestId('companion-active-view'), owner.page.getByTestId('owner-companion-preview')]) {
       await expect(area.getByTestId('route-badge')).toHaveText('Relayed', { timeout: 10_000 });
       await expect(area.getByTestId('relay-disclosure')).toBeVisible();
     }
+    await openStudyInspector(owner.page, 'people');
     expect(phone.turnFrames.map((f) => f.type)).toEqual(['turn-credentials']);
     expect(owner.turnFrames).toHaveLength(2);
     expect(blockedFriend.turnFrames).toHaveLength(1);
@@ -256,7 +268,10 @@ test.describe('Phase 5C-5D relay fallback and budget guard', () => {
     const invite = await host(owner, ONE_GRANT);
     await join(relayed, invite, 'Relayed');
     await expect(friend(owner.page, 'Relayed').getByTestId('route-badge')).toHaveText('Relayed', { timeout: 30_000 });
-    await owner.page.getByTestId('send-synthetic-page-button').click();
+    await uploadAndSharePage(owner.page, {
+      name: 'relay-page.png',
+      buffer: makeTestPngBuffer({ width: 400, height: 300, seed: 5 }),
+    });
     await expect(relayed.page.getByTestId('study-canvas')).toBeVisible({ timeout: 20_000 });
 
     // Renewal is due at 80% of 20 seconds, but the only grant is spent.
@@ -294,7 +309,7 @@ test.describe('Phase 5C-5D relay fallback and budget guard', () => {
       turnFrames.flatMap((f) => (f.iceServers ?? []).flatMap((s) => [s.username, s.credential]))
     );
     expect(new Set(secrets).size).toBe(2);
-    await owner.page.getByTestId('open-pdf-preview-button').click();
+    await owner.page.getByTestId('utility-export-pdf-button').click();
     await expect(owner.page.getByTestId('pdf-preview-image')).toBeVisible({ timeout: 15_000 });
     const [download] = await Promise.all([
       owner.page.waitForEvent('download'),

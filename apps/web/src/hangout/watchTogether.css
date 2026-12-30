@@ -1,33 +1,39 @@
 .watch-stage {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 0.9rem;
-  background: var(--surface);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: #0c0b0a;
+  color: #f8fafc;
+  overflow: hidden;
+  padding: 0.5rem 0.75rem;
+  gap: 0.45rem;
 }
 
 .watch-stage-theater {
   position: fixed;
   inset: 0;
   z-index: 60;
-  border-radius: 0;
-  border: none;
   padding: 0;
-  background: #0c0b0a;
-  color: #f8fafc;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  background: #06080f;
 }
 
 .watch-header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.watch-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
 }
 
 .watch-stage-theater .watch-header {
@@ -36,8 +42,8 @@
   left: 0;
   right: 0;
   z-index: 12;
-  padding: 0.85rem 1rem;
-  background: linear-gradient(180deg, rgba(12, 11, 10, 0.82), rgba(12, 11, 10, 0));
+  padding: 0.75rem 1rem;
+  background: linear-gradient(180deg, rgba(6, 8, 15, 0.84), rgba(6, 8, 15, 0));
   transition: opacity 0.25s ease;
 }
 
@@ -47,33 +53,30 @@
   pointer-events: none;
 }
 
-.watch-source-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-}
-
-.watch-source-bar input[type='text'],
-.watch-source-bar input[type='url'] {
-  flex: 1 1 220px;
-  min-width: 0;
-}
-
 .watch-viewport {
   position: relative;
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  aspect-ratio: 16 / 9;
-  background: #141210;
-  border-radius: 12px;
+  background: #000;
+  border-radius: 10px;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+@media (max-width: 1039px) {
+  .watch-viewport {
+    flex: 0 0 auto;
+    aspect-ratio: 16 / 9;
+    max-height: 36dvh;
+  }
+}
+
 .watch-stage-theater .watch-viewport {
   flex: 1;
+  max-height: none;
   aspect-ratio: auto;
   border-radius: 0;
   height: 100dvh;
@@ -90,15 +93,15 @@
 .watch-empty {
   color: #cbd5e1;
   text-align: center;
-  padding: 1.5rem;
-  max-width: 440px;
+  padding: 1rem;
+  max-width: 420px;
 }
 
 .watch-autoplay-overlay {
   position: absolute;
   inset: 0;
   z-index: 10;
-  background: rgba(12, 11, 10, 0.72);
+  background: rgba(6, 8, 15, 0.74);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -110,51 +113,44 @@
 .watch-floating-reactions {
   position: absolute;
   right: 1rem;
-  bottom: 4.5rem;
+  bottom: 1rem;
   z-index: 11;
   display: flex;
   gap: 0.4rem;
   pointer-events: none;
-  font-size: 1.75rem;
+  font-size: 1.65rem;
 }
 
 .watch-chat-overlay {
   position: absolute;
-  top: 4rem;
-  right: 0.85rem;
-  bottom: 5.5rem;
-  width: min(320px, calc(100vw - 1.7rem));
+  top: 3.75rem;
+  right: 0.75rem;
+  bottom: 5rem;
+  width: min(300px, calc(100vw - 1.5rem));
   z-index: 13;
-  background: rgba(26, 23, 21, 0.78);
+  background: rgba(15, 23, 42, 0.8);
   backdrop-filter: blur(10px);
   color: #f8fafc;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 12px;
-  padding: 0.75rem;
+  padding: 0.65rem;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.45rem;
 }
 
 .watch-chat-overlay-log {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  font-size: 0.88rem;
+  font-size: 0.85rem;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.3rem;
 }
 
-.watch-controls-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  padding: 0.6rem 0.75rem;
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
+.watch-theater-dock {
+  flex-shrink: 0;
 }
 
 .watch-stage-theater .watch-theater-dock {
@@ -163,39 +159,45 @@
   right: 0;
   bottom: 0;
   z-index: 12;
-  padding: 0.85rem 1rem;
-  background: linear-gradient(0deg, rgba(12, 11, 10, 0.88), rgba(12, 11, 10, 0));
+  padding: 0.75rem 1rem;
+  background: linear-gradient(0deg, rgba(6, 8, 15, 0.9), rgba(6, 8, 15, 0));
   transition: opacity 0.25s ease;
 }
 
-.watch-stage-theater .watch-controls-bar {
-  background: rgba(26, 23, 21, 0.82);
-  border-color: rgba(255, 255, 255, 0.16);
-  color: #f8fafc;
+.watch-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 10px;
+  background: #141210;
+  border: 1px solid #27272a;
 }
 
 .watch-mixer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
-  font-size: 0.85rem;
+  gap: 0.6rem;
+  font-size: 0.82rem;
 }
 
 .watch-mixer label {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.3rem;
 }
 
-.watch-queue-drawer {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.75rem;
-  background: var(--surface-subtle);
+.watch-mixer input[type='range'] {
+  width: 68px;
+}
+
+.watch-queue-header {
   display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .watch-queue-list {
@@ -211,23 +213,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.4rem 0.55rem;
+  gap: 0.4rem;
+  padding: 0.4rem 0.5rem;
   border-radius: 8px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-size: 0.88rem;
-}
-.watch-stage .watch-chat-overlay {left:16px;right:auto;bottom:110px;max-width:calc(100% - 32px);color:#f4f1ec}
-.watch-stage .watch-controls-bar {gap:10px}
-.watch-stage .watch-queue-drawer {animation:enter .22s var(--ease)}
-.watch-stage [data-testid=watch-ducking-badge] {color:var(--accent);animation:fade .22s}
-.watch-stage .watch-mixer label {gap:4px;font-size:12px}
-.watch-stage input[type=range] {max-width:110px}
-.watch-stage .watch-mixer :has([data-testid=watch-autoduck-toggle]) {padding:6px 10px;background:#1a1715;border-radius:20px}
-.watch-stage .watch-header .badge-row {flex-wrap:wrap}
-@media(max-width:767px){
- .watch-stage .watch-header {flex-wrap:wrap}
- .watch-stage .watch-header .action-row {gap:4px;flex-wrap:wrap}
- .watch-stage .watch-mixer {max-width:100%;gap:6px}
+  background: #1a1715;
+  border: 1px solid #2e2924;
+  font-size: 0.84rem;
 }

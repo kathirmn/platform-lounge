@@ -1,5 +1,11 @@
 import fs from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 import { PDFDocument } from 'pdf-lib';
 
 async function installSpies(page: Page) {
@@ -107,13 +113,13 @@ test.describe('Phase 4C–4D: Blind Pin Zero-Leak Round & Local Offline Revision
 
     // 1. Host creates room & Guest joins.
     await hostPage.goto('/');
-    await hostPage.getByTestId('host-nickname-input').fill('HostAliceSecretName');
+    await setProfileName(hostPage, 'HostAliceSecretName');
     await hostPage.getByTestId('start-room-button').click();
     await expect(hostPage.getByTestId('live-room-view')).toBeVisible({ timeout: 15_000 });
     const roomCode = (await hostPage.getByTestId('live-room-code').textContent())?.trim() ?? '';
 
     await hostPage.getByTestId('live-copy-invite').click();
-    await expect(hostPage.getByTestId('copy-feedback')).toBeVisible();
+    await expect(hostPage.getByTestId('live-copy-invite')).toHaveText('Invite copied');
     const inviteUrl = await hostPage.evaluate(
       () => (window as unknown as { __copiedTexts: string[] }).__copiedTexts[0] ?? ''
     );
@@ -124,15 +130,20 @@ test.describe('Phase 4C–4D: Blind Pin Zero-Leak Round & Local Offline Revision
     await guestPage.getByTestId('join-room-button').click();
     await expect(guestPage.getByTestId('live-room-view')).toBeVisible({ timeout: 15_000 });
 
-    await expect(hostPage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
+    await openStudyInspector(hostPage, 'people');
+    await openStudyInspector(guestPage, 'people');
+    await expect(hostPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
     });
-    await expect(guestPage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
+    await expect(guestPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
     });
 
     // 2. Host shares an approved page -> normal live ink works immediately (no quiz blocking!).
-    await hostPage.getByTestId('send-synthetic-page-button').click();
+    await uploadAndSharePage(hostPage, {
+      name: 'blind-pin-page.png',
+      buffer: makeTestPngBuffer({ width: 600, height: 400, seed: 3 }),
+    });
     await expect(hostPage.getByTestId('study-canvas')).toBeVisible({ timeout: 20_000 });
     await expect(guestPage.getByTestId('study-canvas')).toBeVisible({ timeout: 20_000 });
     await expect(hostPage.getByTestId('study-canvas')).toHaveAttribute('data-ink-locked', 'false');
@@ -142,7 +153,8 @@ test.describe('Phase 4C–4D: Blind Pin Zero-Leak Round & Local Offline Revision
       timeout: 10_000,
     });
 
-    // 3. Host activates Blind Pin -> public ink locks on both screens.
+    // 3. Host opens Blind Pin & Notes sheet and activates Blind Pin -> public ink locks on both screens.
+    await hostPage.getByTestId('toggle-blind-notes-button').click();
     await hostPage.getByTestId('start-blind-pin-button').click();
     await expect(hostPage.getByTestId('blind-pin-banner')).toBeVisible();
     await expect(guestPage.getByTestId('blind-pin-banner')).toBeVisible({ timeout: 10_000 });
@@ -224,7 +236,7 @@ test.describe('Phase 4C–4D: Blind Pin Zero-Leak Round & Local Offline Revision
 
     // 8. Preview & Save PDF on BOTH Host and Guest (offline check + privacy sanitization check).
     for (const currentPage of [hostPage, guestPage]) {
-      await currentPage.getByTestId('open-pdf-preview-button').click();
+      await currentPage.getByTestId('utility-export-pdf-button').click();
       await expect(currentPage.getByTestId('pdf-preview-modal')).toBeVisible();
       await expect(currentPage.getByTestId('pdf-preview-image')).toBeVisible({ timeout: 15_000 });
       await expect(currentPage.getByTestId('pdf-page-count')).toContainText('2 pages');

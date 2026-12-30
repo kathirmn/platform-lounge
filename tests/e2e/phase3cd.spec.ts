@@ -1,5 +1,6 @@
 import { deflateSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
+import { openStudyInspector, setProfileName } from './helpers/phase9b';
 
 function makeValidTestPngBuffer(): Buffer {
   const width = 32;
@@ -103,7 +104,7 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
 
     // Owner creates room & Classmate joins
     await ownerPage.goto('/');
-    await ownerPage.getByTestId('host-nickname-input').fill('Alice');
+    await setProfileName(ownerPage, 'Alice');
     await ownerPage.getByTestId('start-room-button').click();
     await expect(ownerPage.getByTestId('connection-status')).toHaveText('Connected');
 
@@ -118,11 +119,13 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     await classmatePage.goto(inviteUrl);
     await classmatePage.getByTestId('guest-nickname-input').fill('Bob');
     await classmatePage.getByTestId('join-room-button').click();
-    await expect(ownerPage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
+    await openStudyInspector(ownerPage, 'people');
+    await expect(ownerPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
     });
 
     // Owner pairs phone
+    await openStudyInspector(ownerPage, 'phone');
     await ownerPage.getByTestId('pair-phone-button').click();
     await ownerPage.getByTestId('copy-pairing-link').click();
     const copiedList = await ownerPage.evaluate(
@@ -146,7 +149,7 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     });
 
     // Classmate MUST see ZERO received pages before Owner approves
-    await expect(classmatePage.getByTestId('received-page-card')).toHaveCount(0);
+    await expect(classmatePage.getByTestId('deck-thumb')).toHaveCount(0);
 
     // Owner crops, rotates, toggles Ink Boost + Compare Original, then Shares with room
     await ownerPage.getByTestId('draft-crop-center').click();
@@ -160,13 +163,11 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     await expect(ownerPage.getByTestId('draft-share-button')).toBeEnabled({ timeout: 10_000 });
     await ownerPage.getByTestId('draft-share-button').click();
 
-    // Classmate receives 1 verified page & Owner receives Delivered receipt
-    await expect(classmatePage.getByTestId('received-page-card')).toHaveCount(1, {
+    // Classmate receives 1 verified page & renders StudyCanvas
+    await expect(classmatePage.getByTestId('deck-thumb')).toHaveCount(1, {
       timeout: 20_000,
     });
-    await expect(ownerPage.getByTestId('recipient-status').first()).toHaveText('Delivered', {
-      timeout: 15_000,
-    });
+    await expect(classmatePage.getByTestId('study-canvas')).toBeVisible({ timeout: 15_000 });
 
     // B. Paired Phone Gallery Import -> Private Draft on Owner -> Approve -> Classmate gets 2nd page
     await phonePage.getByTestId('companion-import-input').setInputFiles({
@@ -177,11 +178,11 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
 
     await expect(ownerPage.getByTestId('private-draft-review')).toBeVisible({ timeout: 15_000 });
     // Classmate still has only 1 page before Owner approves the import
-    await expect(classmatePage.getByTestId('received-page-card')).toHaveCount(1);
+    await expect(classmatePage.getByTestId('deck-thumb')).toHaveCount(1);
 
     await expect(ownerPage.getByTestId('draft-share-button')).toBeEnabled({ timeout: 10_000 });
     await ownerPage.getByTestId('draft-share-button').click();
-    await expect(classmatePage.getByTestId('received-page-card')).toHaveCount(2, {
+    await expect(classmatePage.getByTestId('deck-thumb')).toHaveCount(2, {
       timeout: 20_000,
     });
 
@@ -224,12 +225,12 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     await installPhase3cdSpies(classmatePage);
 
     await studentPage.goto('/');
-    await studentPage.getByTestId('host-nickname-input').fill('Maya');
+    await setProfileName(studentPage, 'Maya');
     await studentPage.getByTestId('start-room-button').click();
     await expect(studentPage.getByTestId('connection-status')).toHaveText('Connected');
 
     await studentPage.getByTestId('live-copy-invite').click();
-    await expect(studentPage.getByTestId('copy-feedback')).toBeVisible();
+    await expect(studentPage.getByTestId('live-copy-invite')).toHaveText('Invite copied');
     const inviteUrl =
       (
         await studentPage.evaluate(
@@ -240,7 +241,8 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     await classmatePage.goto(inviteUrl);
     await classmatePage.getByTestId('guest-nickname-input').fill('Liam');
     await classmatePage.getByTestId('join-room-button').click();
-    await expect(studentPage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
+    await openStudyInspector(studentPage, 'people');
+    await expect(studentPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
     });
 
@@ -253,12 +255,12 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     await studentPage.getByTestId('single-phone-snap-button').click();
 
     await expect(studentPage.getByTestId('private-draft-review')).toBeVisible({ timeout: 15_000 });
-    await expect(studentPage.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+    await expect(studentPage.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
     await studentPage.getByTestId('draft-ink-boost-toggle').click();
     await expect(studentPage.getByTestId('draft-share-button')).toBeEnabled({ timeout: 10_000 });
     await studentPage.getByTestId('draft-share-button').click();
 
-    await expect(classmatePage.getByTestId('received-page-card')).toHaveCount(1, {
+    await expect(classmatePage.getByTestId('deck-thumb')).toHaveCount(1, {
       timeout: 20_000,
     });
 
@@ -272,7 +274,7 @@ test.describe('Phase 3C-3D private capture, EXIF strip, Ink Boost, and single-ph
     await expect(studentPage.getByTestId('draft-share-button')).toBeEnabled({ timeout: 10_000 });
     await studentPage.getByTestId('draft-share-button').click();
 
-    await expect(classmatePage.getByTestId('received-page-card')).toHaveCount(2, {
+    await expect(classmatePage.getByTestId('deck-thumb')).toHaveCount(2, {
       timeout: 20_000,
     });
 

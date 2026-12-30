@@ -182,8 +182,9 @@ export function useAudioActivity(params: {
 
   // Final cleanup on unmount.
   useEffect(() => {
+    const nodes = nodesRef.current;
     return () => {
-      for (const entry of nodesRef.current.values()) {
+      for (const entry of nodes.values()) {
         try {
           entry.source.disconnect();
           entry.analyser.disconnect();
@@ -191,7 +192,7 @@ export function useAudioActivity(params: {
           // Ignore.
         }
       }
-      nodesRef.current.clear();
+      nodes.clear();
       const ctx = ctxRef.current;
       ctxRef.current = null;
       if (ctx && ctx.state !== 'closed') {

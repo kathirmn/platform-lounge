@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Route } from '@platform-lounge/rtc';
 import { RouteBadge } from '../room/RouteBadge';
+import { canUseFullscreen, canUsePictureInPicture } from './videoCapabilities';
 
 export interface ParticipantVideoTileProps {
   readonly peerId: string;
@@ -29,25 +30,6 @@ export interface ParticipantVideoTileProps {
   readonly onToggleCamera?: () => void;
   readonly onVolumeChange?: (volume: number) => void;
   readonly onToggleLocalMute?: () => void;
-}
-
-export function canUsePictureInPicture(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    Boolean(
-      (document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled
-    )
-  );
-}
-
-export function canUseFullscreen(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    Boolean(
-      document.fullscreenEnabled ||
-        (document as Document & { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled
-    )
-  );
 }
 
 export function ParticipantVideoTile({

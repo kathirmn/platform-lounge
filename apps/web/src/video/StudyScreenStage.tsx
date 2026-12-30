@@ -101,29 +101,14 @@ export function StudyScreenStage({
         </div>
 
         <div className="action-row" style={{ margin: 0 }}>
-          {hasDeckPages && (
-            <div className="btn-group" role="tablist" aria-label="Study stage view">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'screen'}
-                className={`btn btn-compact ${activeTab === 'screen' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => onTabChange('screen')}
-                data-testid="study-stage-tab-screen"
-              >
-                Shared Screen
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'deck'}
-                className={`btn btn-compact ${activeTab === 'deck' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => onTabChange('deck')}
-                data-testid="study-stage-tab-deck"
-              >
-                Study Deck
-              </button>
-            </div>
+          {hasDeckPages && activeTab === 'screen' && (
+            <button
+              type="button"
+              className="btn btn-compact btn-secondary"
+              onClick={() => onTabChange('deck')}
+            >
+              Back to Study Deck
+            </button>
           )}
 
           {isLocalPresenter && (

@@ -1,4 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 
 interface PilotWindow extends Window {
   copied: string;
@@ -61,7 +67,7 @@ test('host policy, sanitized diagnostics and clean room re-entry', async ({ brow
       messages.push({ type, code, peerId });
     }));
     await host.goto('/');
-    await host.getByTestId('host-nickname-input').fill('SecretHost');
+    await setProfileName(host, 'SecretHost');
     await host.getByTestId('start-room-button').click();
     await expect(host.getByTestId('connection-status')).toHaveText('Connected');
     const roomCode = (await host.getByTestId('live-room-code').innerText()).trim();
@@ -72,6 +78,8 @@ test('host policy, sanitized diagnostics and clean room re-entry', async ({ brow
     await guest.getByTestId('guest-nickname-input').fill('SecretGuest');
     await guest.getByTestId('join-room-button').click();
     await expect(guest.getByTestId('connection-status')).toHaveText('Connected');
+    await openStudyInspector(host, 'info');
+    await openStudyInspector(guest, 'info');
     await host.getByTestId('relay-policy').selectOption('direct-only');
     await expect(guest.getByTestId('active-policy')).toHaveText('Direct only');
     await expect(guest.getByTestId('relay-policy')).toHaveCount(0);
@@ -91,11 +99,14 @@ test('host policy, sanitized diagnostics and clean room re-entry', async ({ brow
     }, { roomCode, ownId });
     await expect.poll(() => denials.includes('direct_only')).toBe(true);
     await host.getByTestId('mic-toggle-button').click();
-    await expect(host.getByTestId('mic-state-badge')).toHaveText('Mic live');
-    await host.getByTestId('send-synthetic-page-button').click();
+    await expect(host.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'true');
+    await uploadAndSharePage(host, {
+      name: 'pilot-page.png',
+      buffer: makeTestPngBuffer({ width: 400, height: 300, seed: 9 }),
+    });
     await expect(guest.getByTestId('study-canvas')).toBeVisible({ timeout: 20000 });
-    await host.getByTestId('toggle-permission-help').click();
-    await host.getByRole('button', { name: 'Copy pilot debug report' }).click();
+    await openStudyInspector(host, 'info');
+    await host.getByTestId('copy-pilot-report-button').click();
     await expect(host.getByText('Report copied')).toBeVisible();
     const raw = await clipboard();
     for (const token of [roomCode, new URL(invite).hash.slice(1), 'SecretHost', 'SecretGuest', ownId!]) {
@@ -103,25 +114,26 @@ test('host policy, sanitized diagnostics and clean room re-entry', async ({ brow
     }
     expect(raw).not.toMatch(/https?:|turn:|candidate:|credential|secret|sdp|(?:[0-9]+[.]){3}[0-9]+|::/i);
     const report = JSON.parse(raw);
-    expect(report).toMatchObject({ phase: '9', buildId: 'phase9-20261230-01',
+    expect(report).toMatchObject({ phase: '9B', buildId: 'phase9b-20261230-01',
       relayPolicy: 'direct-only', roomPeerCount: 2, deckPageCount: 1, companionPaired: false });
     expect(report.peers).toHaveLength(1);
     expect(report.peers[0].dataChannelState).toBe('open');
     for (const page of pages) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
       await page.getByTestId('leave-room-button').click();
-      await expect(page.getByTestId('host-nickname-input')).toBeVisible();
+      await expect(page.getByTestId('landing-view')).toBeVisible();
       await expect.poll(() => page.evaluate(() => {
         const s = window as unknown as PilotWindow;
         return s.urls.size + s.tracks.filter((t) => t.readyState !== 'ended').length +
           s.links.filter((p) => p.connectionState !== 'closed').length;
       })).toBe(0);
     }
-    await host.getByTestId('host-nickname-input').fill('NewHost');
+    await setProfileName(host, 'NewHost');
     await host.getByTestId('start-room-button').click();
     await expect(host.getByTestId('connection-status')).toHaveText('Connected');
+    await openStudyInspector(host, 'info');
     await expect(host.getByTestId('active-policy')).toHaveText('Auto');
-    await expect(host.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+    await expect(host.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
     await expect(host.getByTestId('study-canvas')).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally {

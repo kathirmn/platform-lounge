@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openStudyInspector, setProfileName } from './helpers/phase9b';
 
 async function attachMediaAndClipboardSpies(page: Page) {
   await page.addInitScript(() => {
@@ -47,13 +48,17 @@ test.describe('Phase 1 live WebSocket signaling', () => {
 
     // 1. Host creates room from Landing
     await hostPage.goto('/');
-    await hostPage.getByTestId('host-nickname-input').fill('Alice');
+    await setProfileName(hostPage, 'Alice');
     await hostPage.getByTestId('start-room-button').click();
 
     await expect(hostPage.getByTestId('live-room-view')).toBeVisible();
     await expect(hostPage.getByTestId('connection-status')).toHaveText('Connected');
     const roomCode = (await hostPage.getByTestId('live-room-code').textContent())?.trim() ?? '';
     expect(roomCode).toMatch(/^[A-Z0-9]{6}$/);
+
+    // Production UI must not expose debug signaling panel or wake probe button
+    await expect(hostPage.getByTestId('signaling-panel')).toHaveCount(0);
+    await expect(hostPage.getByTestId('wake-probe-button')).toHaveCount(0);
 
     // Copy invite URL from Host
     await hostPage.getByTestId('live-copy-invite').click();
@@ -89,20 +94,15 @@ test.describe('Phase 1 live WebSocket signaling', () => {
     expect(guestPage.url()).not.toContain('#');
     expect(guestPage.url()).not.toContain(inviteSecret);
 
-    // 3. Both Host and Guest appear in live presence roster
+    // 3. Both Host and Guest appear in live presence roster inside People inspector
+    await openStudyInspector(hostPage, 'people');
+    await openStudyInspector(guestPage, 'people');
     await expect(hostPage.getByTestId('roster-list')).toContainText('Alice (You)');
     await expect(hostPage.getByTestId('roster-list')).toContainText('Bob');
     await expect(guestPage.getByTestId('roster-list')).toContainText('Alice');
     await expect(guestPage.getByTestId('roster-list')).toContainText('Bob (You)');
 
-    // Wake probe diagnostic works on both clients
-    await hostPage.getByTestId('wake-probe-button').click();
-    await expect(hostPage.getByTestId('wake-check-time')).toBeVisible();
-    await expect(hostPage.getByTestId('signaling-roster-count')).toHaveText('2');
-    const doInstanceId = (await hostPage.getByTestId('do-instance-id').textContent())?.trim() ?? '';
-    expect(doInstanceId.length).toBeGreaterThan(2);
-
-    // 4. Exchange valid synthetic offer/answer/ice and reject forbidden snapshot payload
+    // 4. Exchange valid synthetic offer/answer/ice, verify wake-probe over WS, and reject forbidden snapshot payload
     // using two authenticated WebSockets in the same room via the live Worker DO.
     const signalingResult = await hostPage.evaluate(
       async ({ code, secret }) => {
@@ -226,6 +226,10 @@ test.describe('Phase 1 live WebSocket signaling', () => {
         );
         const rejectedError = await sockA.nextMessage((m) => m.type === 'error');
 
+        // Verify wake-probe / wake-ack works directly at the DO signaling layer
+        sockA.ws.send(JSON.stringify({ v: 1, type: 'wake-probe', roomCode: code }));
+        const wakeAck = await sockA.nextMessage((m) => m.type === 'wake-ack');
+
         sockA.ws.send(JSON.stringify({ v: 1, type: 'leave', roomCode: code }));
         sockB.ws.send(JSON.stringify({ v: 1, type: 'leave', roomCode: code }));
         sockA.ws.close(1000);
@@ -238,12 +242,18 @@ test.describe('Phase 1 live WebSocket signaling', () => {
           receivedAnswer,
           receivedIce,
           rejectedError,
+          wakeAck,
           canaryEchoed: JSON.stringify(rejectedError).includes(canary),
         };
       },
       { code: roomCode, secret: inviteSecret }
     );
 
+    expect(signalingResult.wakeAck).toMatchObject({
+      type: 'wake-ack',
+      rosterCount: 4,
+    });
+    expect(String(signalingResult.wakeAck.doInstanceId ?? '').length).toBeGreaterThan(2);
     expect(signalingResult.receivedOffer).toMatchObject({
       type: 'offer',
       from: signalingResult.peerAId,

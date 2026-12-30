@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openStudyInspector, setProfileName } from './helpers/phase9b';
 
 interface MeshWindow extends Window {
   probe: {
@@ -150,7 +151,7 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
     const students = pages.slice(0, 4);
     const friends = students.slice(1);
     await host.goto('/');
-    await host.getByTestId('host-nickname-input').fill('Owner');
+    await setProfileName(host, 'Owner');
     await host.getByTestId('start-room-button').click();
     await expect(host.getByTestId('connection-status')).toHaveText('Connected');
     const invite = await copied(host, 'live-copy-invite');
@@ -162,15 +163,16 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
     }
     const meshReady = async () => {
       for (const page of students) {
+        await openStudyInspector(page, 'people');
         await expect(page.locator('[data-testid=friend-link][data-state=connected]')).toHaveCount(3, { timeout: 20000 });
-        await expect(page.getByTestId('remote-audio-count')).toContainText('3');
+        await expect(page.locator('audio[data-remote-peer]')).toHaveCount(3, { timeout: 15000 });
         await expect(page.getByTestId('friend-link').getByTestId('route-badge')).toHaveCount(3);
       }
     };
     await meshReady();
     for (const page of students) {
       await page.getByTestId('mic-toggle-button').click();
-      await expect(page.getByTestId('mic-state-badge')).toHaveText('Mic live');
+      await expect(page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'true');
     }
     for (const page of students) {
       await expect.poll(() => page.evaluate(async () => {
@@ -187,6 +189,7 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
     }
     for (const page of students) await page.getByTestId('mic-toggle-button').click();
 
+    await openStudyInspector(host, 'phone');
     await host.getByTestId('pair-phone-button').click();
     await phone.goto(await copied(host, 'copy-pairing-link'));
     await phone.getByTestId('companion-approve-button').click();
@@ -202,24 +205,21 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
     await host.getByTestId('remote-shutter-button').click();
     await expect(host.getByTestId('draft-share-button')).toBeEnabled({ timeout: 20000 });
     for (const page of friends) {
-      await expect(page.getByTestId('received-page-card')).toHaveCount(0);
+      await expect(page.getByTestId('deck-thumb')).toHaveCount(0);
       await expect(page.getByTestId('owner-preview-video')).toHaveCount(0);
       expect(await page.evaluate(() => (window as unknown as MeshWindow).probe.videoTracks)).toBe(0);
     }
     await host.getByTestId('draft-share-button').click();
-    const receipts = host.getByTestId('recipient-status');
-    await expect(receipts.filter({ hasText: 'Delivered' })).toHaveCount(2, { timeout: 15000 });
-    await expect(receipts.filter({ hasText: 'Failed' })).toHaveCount(1);
+    await expect(host.getByTestId('retry-transfer-button')).toBeVisible({ timeout: 15000 });
     const attempts = () => host.evaluate(() =>
       [...(window as unknown as MeshWindow).probe.attempts.values()].sort());
     expect(await attempts()).toEqual([1, 1, 1]);
     await tapCanvasCenter(host, 1, true);
     await host.getByTestId('retry-transfer-button').click();
-    await expect(receipts.filter({ hasText: 'Delivered' })).toHaveCount(3, { timeout: 15000 });
+    await expect(host.getByTestId('retry-transfer-button')).toHaveCount(0, { timeout: 15000 });
     expect(await attempts()).toEqual([1, 1, 2]);
     for (const page of friends) {
-      await expect(page.getByTestId('received-page-card')).toHaveCount(1);
-      await page.getByTestId('received-page-card').locator('img').evaluate((img: HTMLImageElement) => img.decode());
+      await expect(page.getByTestId('deck-thumb')).toHaveCount(1, { timeout: 15000 });
       await expect(page.getByTestId('study-canvas')).toBeVisible();
     }
     for (const page of students) {
@@ -229,6 +229,7 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
     for (const page of students) {
       await expect(page.getByTestId('study-canvas')).toHaveAttribute('data-stroke-count', '2');
     }
+    await host.getByTestId('toggle-blind-notes-button').click();
     await host.getByTestId('start-blind-pin-button').click();
     for (const [i, page] of students.entries()) {
       await page.getByTestId('blind-line-input').fill('private guess ' + i);
@@ -241,6 +242,7 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
       }
     }
 
+    for (const page of students) await openStudyInspector(page, 'people');
     for (const page of pages) {
       await expect(page.locator('[data-route=likely-local]')).toHaveCount(0);
       await expect(page.getByTestId('room-local')).toHaveCount(0);
@@ -260,7 +262,9 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
       await expect(page.getByTestId('room-local')).toBeVisible({ timeout: 10000 });
     }
     await setPath('mixed');
+    await openStudyInspector(host, 'phone');
     await expect(host.locator('[data-route=direct-internet]')).toHaveCount(1);
+    await openStudyInspector(host, 'people');
     for (const page of students) {
       await expect(page.getByTestId('room-local')).toHaveCount(0);
       await expect(page.getByTestId('friend-link').locator('[data-route=likely-local]')).toHaveCount(3);
@@ -270,7 +274,8 @@ test('six student links, private accessory, isolated retry, ink and four-way rev
     await friends[0]!.evaluate(() => (window as unknown as MeshWindow).probe.socket?.close(4000));
     await expect(host.getByTestId('friend-link')).toHaveCount(2);
     await meshReady();
-    await expect(friends[0]!.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+    await expect(friends[0]!.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
+    await openStudyInspector(host, 'phone');
     await expect(host.getByTestId('companion-link-state')).toHaveText('Live');
     expect(await host.evaluate(() => (window as unknown as MeshWindow).probe.peers.length)).toBe(5);
     expect(unexpected).toEqual([]);

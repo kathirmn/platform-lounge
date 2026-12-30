@@ -1,4 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 
 async function installClipboardSpy(page: Page) {
   await page.addInitScript(() => {
@@ -119,32 +125,40 @@ test.describe('Phase 4A–4B: Shared Page Ink & Paired Phone Sketch Pad', () => 
 
     // 1. Owner creates room and copies invite link.
     await ownerPage.goto('/');
-    await ownerPage.getByTestId('host-nickname-input').fill('OwnerAlice');
+    await setProfileName(ownerPage, 'OwnerAlice');
     await ownerPage.getByTestId('start-room-button').click();
     await expect(ownerPage.getByTestId('live-room-view')).toBeVisible({ timeout: 15_000 });
 
     await ownerPage.getByTestId('live-copy-invite').click();
-    await expect(ownerPage.getByTestId('copy-feedback')).toBeVisible();
+    await expect(ownerPage.getByTestId('live-copy-invite')).toHaveText('Invite copied');
     const inviteUrl = await ownerPage.evaluate(
       () => (window as unknown as { __copiedTexts: string[] }).__copiedTexts[0] ?? ''
     );
     expect(inviteUrl).toContain('/room/');
 
-    // 2. Classmate joins room and waits for peer DataChannel ready.
+    // 2. Classmate joins room and waits for peer connection ready.
     await classmatePage.goto(inviteUrl);
     await classmatePage.getByTestId('guest-nickname-input').fill('ClassmateBob');
     await classmatePage.getByTestId('join-room-button').click();
     await expect(classmatePage.getByTestId('live-room-view')).toBeVisible({ timeout: 15_000 });
 
-    await expect(ownerPage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
+    await openStudyInspector(ownerPage, 'people');
+    await openStudyInspector(classmatePage, 'people');
+    await expect(ownerPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
     });
-    await expect(classmatePage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
+    await expect(classmatePage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
     });
+    if ((classmatePage.viewportSize()?.width ?? 1280) < 1040) {
+      await classmatePage.getByTestId('toggle-side-rail').click();
+    }
 
     // 3. Owner shares an approved page -> both default immediately into live shared ink.
-    await ownerPage.getByTestId('send-synthetic-page-button').click();
+    await uploadAndSharePage(ownerPage, {
+      name: 'ink-page-1.png',
+      buffer: makeTestPngBuffer({ width: 600, height: 400, seed: 1 }),
+    });
     await expect(ownerPage.getByTestId('study-canvas')).toBeVisible({ timeout: 20_000 });
     await expect(classmatePage.getByTestId('study-canvas')).toBeVisible({ timeout: 20_000 });
     await expect(ownerPage.getByTestId('study-canvas')).toHaveAttribute('data-page-revision', '1');
@@ -196,6 +210,7 @@ test.describe('Phase 4A–4B: Shared Page Ink & Paired Phone Sketch Pad', () => 
     expect(Math.abs(classmateCenterOnOwner.y - 0.5)).toBeLessThan(0.03);
 
     // 5. Pair phone and switch into Phase 4B Sketch Pad Mode.
+    await openStudyInspector(ownerPage, 'phone');
     await ownerPage.getByTestId('pair-phone-button').click();
     await expect(ownerPage.getByTestId('companion-qr-card')).toBeVisible({ timeout: 10_000 });
     await ownerPage.getByTestId('copy-pairing-link').click();
@@ -257,6 +272,7 @@ test.describe('Phase 4A–4B: Shared Page Ink & Paired Phone Sketch Pad', () => 
       'data-last-stroke-author',
       ownerPeerId!
     );
+    await openStudyInspector(classmatePage, 'people');
     await expect(classmatePage.getByTestId('roster-list').locator('li')).toHaveCount(2);
 
     // Undo on phone removes the phone-drawn stroke across Phone, Owner, and Classmate.
@@ -287,7 +303,11 @@ test.describe('Phase 4A–4B: Shared Page Ink & Paired Phone Sketch Pad', () => 
     expect(Math.abs(rotatedPt.y - 0.5)).toBeLessThan(0.04);
 
     // 6. Retake / publish a new page revision -> resets strokes cleanly to 0 on rev 2.
-    await ownerPage.getByTestId('send-synthetic-page-button').click();
+    await ownerPage.getByTestId('deck-retake-button').click();
+    await uploadAndSharePage(ownerPage, {
+      name: 'ink-page-2.png',
+      buffer: makeTestPngBuffer({ width: 600, height: 400, seed: 2 }),
+    });
     await expect(ownerPage.getByTestId('study-canvas')).toHaveAttribute('data-page-revision', '2', {
       timeout: 15_000,
     });

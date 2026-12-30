@@ -1019,7 +1019,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
                 }
               } catch { setDraftStatus('Transfer interrupted. Retry remaining pages.'); }
               finally { setCapturing(false); }
-            }}>Publish ({batch.length})</button>
+            }} data-testid="companion-send-batch-button">Send to owner ({batch.length})</button>
             {batch.length > 0 && <button disabled={capturing} onClick={() => setBatch(prev => prev.slice(0,-1))}>Undo last</button>}
           </div>
           {lastCommandSummary && (

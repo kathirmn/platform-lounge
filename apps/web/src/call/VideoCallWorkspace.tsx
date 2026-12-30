@@ -131,11 +131,26 @@ export function VideoCallWorkspace({
   const [hiddenPeers, setHiddenPeers] = useState<Record<string, boolean>>({});
   const [pipCorner, setPipCorner] = useState<PipCorner>(() => window.innerWidth < 768 ? 'top-right' : 'bottom-right');
   const [pipMinimized, setPipMinimized] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const dragPosRef = useRef<{ x: number; y: number } | null>(null);
   const dragOffsetRef = useRef<{ dx: number; dy: number; width: number; height: number } | null>(
     null
   );
+
+  const cyclePipCorner = useCallback(() => {
+    const order: readonly PipCorner[] = ['bottom-right', 'bottom-left', 'top-left', 'top-right'];
+    setPipCorner((prev) => order[(order.indexOf(prev) + 1) % order.length]!);
+  }, []);
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOptionsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [optionsOpen]);
 
   // Auto-hide controls after 4s of inactivity when video is active.
   const [lastActivityAt, setLastActivityAt] = useState(() => Date.now());
@@ -379,9 +394,9 @@ export function VideoCallWorkspace({
       onPointerMove={markActivity}
       onPointerDown={markActivity}
     >
-      {/* Floating frosted-glass top header */}
+      {/* Single top status pill inside safe insets */}
       <header
-        className={`call-glass-top${controlsHidden ? ' call-controls-hidden' : ''}`}
+        className={`call-glass-top${controlsHidden && !optionsOpen ? ' call-controls-hidden' : ''}`}
         onFocusCapture={() => {
           setFocusInsideControls(true);
           markActivity();
@@ -389,68 +404,24 @@ export function VideoCallWorkspace({
         onBlurCapture={() => setFocusInsideControls(false)}
         data-testid="call-glass-header"
       >
-        <div className="action-row">
-          <button className="call-glass-btn" aria-label="Copy code" onClick={() => void navigator.clipboard?.writeText(roomCode).catch(() => undefined)}>⧉</button>
-          <span className="badge badge-primary">{window.innerWidth < 768 ? peers.find(p => p.peerId !== me)?.nickname ?? roomCode : roomCode}</span>
+        <div className="call-status-pill">
+          <button
+            type="button"
+            className="call-pill-btn"
+            aria-label="Copy room code"
+            onClick={() => void navigator.clipboard?.writeText(roomCode).catch(() => undefined)}
+            data-testid="copy-code-button"
+          >
+            <span className="room-code" data-testid="live-room-code">{roomCode}</span>
+          </button>
           <span className="call-duration-pill" data-testid="call-duration">
             {formatCallDuration(elapsedMs)}
           </span>
-          {roomLocked && <span className="badge badge-warning">Locked</span>}
+          {roomLocked && <span className="badge badge-warning" data-testid="room-locked-badge">Locked</span>}
           {audioOnly && (
             <span className="badge badge-neutral" data-testid="call-audio-only-badge">
               Audio-only
             </span>
-          )}
-        </div>
-
-        <div className="action-row">
-          {hasInviteUrl && (
-            <button
-              type="button"
-              className="call-glass-btn"
-              onClick={onCopyInvite}
-              data-testid="call-copy-invite"
-            >
-              Copy invite
-            </button>
-          )}
-          <button
-            type="button"
-            className="call-glass-btn"
-            onClick={() => setFitMode((prev) => (prev === 'cover' ? 'contain' : 'cover'))}
-            data-testid="call-fit-toggle"
-          >
-            {fitMode === 'cover' ? 'Fit: Fill' : 'Fit: Contain'}
-          </button>
-          {isHost && (
-            <>
-              <button
-                type="button"
-                className="call-glass-btn"
-                disabled={!connected}
-                onClick={onToggleLock}
-              >
-                {roomLocked ? 'Unlock' : 'Lock'}
-              </button>
-              <button
-                type="button"
-                className="call-glass-btn"
-                disabled={!connected}
-                onClick={() => onSwitchMode('study')}
-                data-testid="call-switch-study"
-              >
-                Study Mode
-              </button>
-              <button
-                type="button"
-                className="call-glass-btn"
-                disabled={!connected}
-                onClick={() => onSwitchMode('hangout')}
-                data-testid="call-switch-hangout"
-              >
-                Hangout
-              </button>
-            </>
           )}
         </div>
       </header>
@@ -552,7 +523,16 @@ export function VideoCallWorkspace({
                     onFlipCamera={onFlipCamera}
                     onToggleCamera={onToggleCamera}
                   />
-                  <div style={{ padding: '0.2rem 0.4rem', display: 'flex', justifyContent: 'flex-end' }}>
+                  <div className="call-pip-actions">
+                    <button
+                      type="button"
+                      className="tile-ctrl-btn"
+                      onClick={cyclePipCorner}
+                      aria-label="Move self-view"
+                      data-testid="call-pip-move"
+                    >
+                      Move
+                    </button>
                     <button
                       type="button"
                       className="tile-ctrl-btn"
@@ -636,17 +616,161 @@ export function VideoCallWorkspace({
 
       {(faceCameraError || screenNotice) && (
         <div
-          className="feedback feedback-error"
+          className="feedback feedback-error call-inline-error"
           role="alert"
-          style={{ position: 'absolute', top: '4.5rem', left: '1rem', right: '1rem', zIndex: 16 }}
         >
           {faceCameraError || screenNotice}
         </div>
       )}
 
-      {/* Floating translucent bottom control capsule */}
-      <div
-        className={`call-glass-bottom${controlsHidden ? ' call-controls-hidden' : ''}`}
+      {/* Accessible Call Options Popover (filters, devices, reactions, invite, mode switch) */}
+      {optionsOpen && (
+        <div
+          className="call-options-popover"
+          role="dialog"
+          aria-label="Call options"
+          data-testid="call-options-popover"
+        >
+          <div className="call-popover-header">
+            <strong>Call options</strong>
+            <button
+              type="button"
+              className="call-glass-btn"
+              onClick={() => setOptionsOpen(false)}
+              aria-label="Close call options"
+            >
+              ×
+            </button>
+          </div>
+
+          <div className="call-popover-section">
+            <span className="call-popover-label">Reactions</span>
+            <div className="call-reaction-bar" aria-label="Live reactions">
+              {reactions.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className="call-reaction-btn"
+                  disabled={!connected}
+                  onClick={() => sendReaction(emoji)}
+                  data-testid={`call-reaction-${emoji}`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="call-popover-row">
+            <button
+              type="button"
+              className="call-glass-btn"
+              onClick={() => setFitMode((prev) => (prev === 'cover' ? 'contain' : 'cover'))}
+              data-testid="call-fit-toggle"
+            >
+              {fitMode === 'cover' ? 'Fit: Fill' : 'Fit: Contain'}
+            </button>
+            <button
+              type="button"
+              className={`call-glass-btn${audioOnly ? ' active' : ''}`}
+              aria-pressed={audioOnly}
+              onClick={handleToggleAudioOnly}
+              data-testid="call-audio-only-toggle"
+            >
+              {audioOnly ? 'Audio-only: On' : 'Audio-only'}
+            </button>
+          </div>
+
+          <div className="call-popover-row">
+            <select
+              className="call-glass-select"
+              aria-label="Video filter"
+              value={videoFilter}
+              onChange={(e) => setVideoFilter(e.target.value as CallVideoFilterId)}
+              data-testid="call-filter-select"
+            >
+              {CALL_VIDEO_FILTERS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  Filter: {preset.label}
+                </option>
+              ))}
+            </select>
+            {faceCameraActive && videoInputDevices.length > 0 && (
+              <select
+                className="call-glass-select"
+                aria-label="Camera device"
+                value={selectedCameraId}
+                onChange={(e) => onSelectCamera(e.target.value)}
+                data-testid="call-camera-device-select"
+              >
+                {videoInputDevices.map((dev) => (
+                  <option key={dev.deviceId} value={dev.deviceId}>
+                    {dev.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="call-popover-row">
+            {hasInviteUrl && (
+              <button
+                type="button"
+                className="call-glass-btn"
+                onClick={() => {
+                  onCopyInvite();
+                  setOptionsOpen(false);
+                }}
+                data-testid="call-copy-invite"
+              >
+                Copy invite
+              </button>
+            )}
+            {isHost && (
+              <>
+                <button
+                  type="button"
+                  className="call-glass-btn"
+                  disabled={!connected}
+                  onClick={onToggleLock}
+                  data-testid="room-lock-toggle"
+                >
+                  {roomLocked ? 'Unlock room' : 'Lock room'}
+                </button>
+                <button
+                  type="button"
+                  className="call-glass-btn"
+                  disabled={!connected}
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    onSwitchMode('study');
+                  }}
+                  data-testid="call-switch-study"
+                >
+                  StudyLounge
+                </button>
+                <button
+                  type="button"
+                  className="call-glass-btn"
+                  disabled={!connected}
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    onSwitchMode('hangout');
+                  }}
+                  data-testid="call-switch-hangout"
+                >
+                  Hangout
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Single-row floating translucent bottom control capsule */}
+      <nav
+        aria-label="Call controls"
+        className={`call-glass-bottom${controlsHidden && !optionsOpen ? ' call-controls-hidden' : ''}`}
         onFocusCapture={() => {
           setFocusInsideControls(true);
           markActivity();
@@ -654,116 +778,78 @@ export function VideoCallWorkspace({
         onBlurCapture={() => setFocusInsideControls(false)}
         data-testid="call-glass-controls"
       >
-        <small className="ptt-key">Space · PTT</small>
         <button
           type="button"
           className={`call-glass-btn${!effectiveMuted ? ' active' : ''}`}
+          aria-label={effectiveMuted ? 'Unmute microphone' : 'Mute microphone'}
+          aria-pressed={!effectiveMuted}
           onClick={onToggleMic}
           data-testid="call-mic-button"
-        ><ModeIcon path="M9 5a3 3 0 016 0v6a3 3 0 01-6 0z M5 10a7 7 0 0014 0M12 17v5"/><span>
-          {effectiveMuted ? 'Unmute' : 'Mute'}
-        </span></button>
+        >
+          <ModeIcon path="M9 5a3 3 0 016 0v6a3 3 0 01-6 0z M5 10a7 7 0 0014 0M12 17v5" />
+          <span className="call-btn-label">{effectiveMuted ? 'Unmute' : 'Mute'}</span>
+        </button>
 
         <button
           type="button"
           className={`call-glass-btn${faceCameraActive ? ' active' : ''}`}
+          aria-label={faceCameraActive ? 'Turn camera off' : 'Turn camera on'}
+          aria-pressed={faceCameraActive}
           disabled={faceCameraBusy || audioOnly}
           onClick={onToggleCamera}
           data-testid="call-camera-button"
-        ><ModeIcon path="M2 6h13v12H2z M15 10l6-3v10l-6-3"/><span>
-          {faceCameraActive ? 'Camera off' : 'Camera on'}
-        </span></button>
+        >
+          <ModeIcon path="M2 6h13v12H2z M15 10l6-3v10l-6-3" />
+          <span className="call-btn-label">{faceCameraActive ? 'Cam off' : 'Camera'}</span>
+        </button>
 
         <button
           type="button"
           className="call-glass-btn"
+          aria-label="Flip camera"
           disabled={!canFlipCamera || !faceCameraActive}
           onClick={onFlipCamera}
           data-testid="call-flip-camera-button"
-        ><ModeIcon path="M3 10a9 9 0 0116-4l2 3m0-6v6h-6M21 14A9 9 0 015 18l-2-3m0 6v-6h6"/><span>
-          Flip
-        </span></button>
-
-        <button className="call-glass-btn night" type="button" aria-label="Low light" aria-pressed={videoFilter === 'low-light'}
-          onClick={() => setVideoFilter(videoFilter === 'low-light' ? 'none' : 'low-light')}>
-          <ModeIcon path="M20 14A9 9 0 0110 3a9 9 0 1010 11Z"/>
-        </button>
-        {faceCameraActive && videoInputDevices.length > 0 && (
-          <select
-            className="call-glass-select"
-            aria-label="Camera device"
-            value={selectedCameraId}
-            onChange={(e) => onSelectCamera(e.target.value)}
-            data-testid="call-camera-device-select"
-          >
-            {videoInputDevices.map((dev) => (
-              <option key={dev.deviceId} value={dev.deviceId}>
-                {dev.label}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <select
-          className="call-glass-select"
-          aria-label="Video filter"
-          value={videoFilter}
-          onChange={(e) => setVideoFilter(e.target.value as CallVideoFilterId)}
-          data-testid="call-filter-select"
         >
-          {CALL_VIDEO_FILTERS.map((preset) => (
-            <option key={preset.id} value={preset.id}>
-              Filter: {preset.label}
-            </option>
-          ))}
-        </select>
+          <ModeIcon path="M3 10a9 9 0 0116-4l2 3m0-6v6h-6M21 14A9 9 0 015 18l-2-3m0 6v-6h6" />
+          <span className="call-btn-label">Flip</span>
+        </button>
 
         {canShareScreen && (
           <button
             type="button"
-            className={`call-glass-btn${screenStream ? ' active' : ''}`}
+            className={`call-glass-btn call-share-desktop${screenStream ? ' active' : ''}`}
             disabled={!screenStream && (Boolean(presenter) || !connected)}
             onClick={() => (screenStream ? stopScreenShare(true) : void startScreenShare())}
             data-testid="call-screen-share-button"
           >
-            {screenStream ? 'Stop share' : 'Share screen'}
+            <span className="call-btn-label">{screenStream ? 'Stop share' : 'Share'}</span>
           </button>
         )}
 
-        <div className="call-reaction-bar" aria-label="Live reactions">
-          {reactions.map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              className="call-reaction-btn"
-              disabled={!connected}
-              onClick={() => sendReaction(emoji)}
-              data-testid={`call-reaction-${emoji}`}
-            >
-              {emoji}
-            </button>
-          ))}
-        </div>
-
         <button
           type="button"
-          className={`call-glass-btn${audioOnly ? ' active' : ''}`}
-          aria-pressed={audioOnly}
-          onClick={handleToggleAudioOnly}
-          data-testid="call-audio-only-toggle"
+          className={`call-glass-btn${optionsOpen ? ' active' : ''}`}
+          aria-label="Call options"
+          aria-expanded={optionsOpen}
+          onClick={() => setOptionsOpen((v) => !v)}
+          data-testid="call-more-button"
         >
-          {audioOnly ? 'Audio-only: On' : 'Audio-only'}
+          <span>⋯</span>
+          <span className="call-btn-label">More</span>
         </button>
 
         <button
           type="button"
           className="call-glass-btn call-end-btn"
+          aria-label="End call"
           onClick={onLeaveRoom}
           data-testid="call-end-button"
-        ><ModeIcon path="M2 14q10-10 20 0l-3 4-4-3 1-2q-4-2-8 0l1 2-4 3z"/><span>
-          End call
-        </span></button>
-      </div>
+        >
+          <ModeIcon path="M2 14q10-10 20 0l-3 4-4-3 1-2q-4-2-8 0l1 2-4 3z" />
+          <span className="call-btn-label">End</span>
+        </button>
+      </nav>
     </section>
   );
 }

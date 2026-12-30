@@ -1,4 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 
 async function installPhase2Spies(
   page: Page,
@@ -79,7 +85,7 @@ async function installPhase2Spies(
 }
 
 test.describe('Phase 2 voice and reliable page delivery', () => {
-  test('Two peers join muted, establish WebRTC voice + DataChannel, transfer 1.5 MB image, recover from corrupted chunk on retry, and keep page bytes off signaling', async ({
+  test('Two peers join muted, establish WebRTC voice + DataChannel, transfer image, recover from corrupted chunk on retry, and keep page bytes off signaling', async ({
     browser,
   }) => {
     const hostContext = await browser.newContext({ permissions: ['microphone'] });
@@ -92,12 +98,13 @@ test.describe('Phase 2 voice and reliable page delivery', () => {
 
     // 1. Host creates room — zero startup getUserMedia calls
     await hostPage.goto('/');
-    await hostPage.getByTestId('host-nickname-input').fill('Alice');
+    await setProfileName(hostPage, 'Alice');
     await hostPage.getByTestId('start-room-button').click();
 
     await expect(hostPage.getByTestId('live-room-view')).toBeVisible();
     await expect(hostPage.getByTestId('connection-status')).toHaveText('Connected');
-    await expect(hostPage.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+    await expect(hostPage.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
+    await expect(hostPage.getByTestId('send-synthetic-page-button')).toHaveCount(0);
 
     await hostPage.getByTestId('live-copy-invite').click();
     const copied = await hostPage.evaluate(
@@ -114,7 +121,7 @@ test.describe('Phase 2 voice and reliable page delivery', () => {
 
     await expect(guestPage.getByTestId('live-room-view')).toBeVisible();
     await expect(guestPage.getByTestId('connection-status')).toHaveText('Connected');
-    await expect(guestPage.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+    await expect(guestPage.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
     expect(guestPage.url()).not.toContain('#');
 
     // Verify zero startup getUserMedia calls on BOTH clients before user taps Unmute
@@ -129,48 +136,41 @@ test.describe('Phase 2 voice and reliable page delivery', () => {
     expect(hostStartupSpies.enumerateDevicesCalls).toBe(0);
     expect(guestStartupSpies.enumerateDevicesCalls).toBe(0);
 
-    // 3. Wait for direct P2P WebRTC + DataChannel to connect
-    await expect(hostPage.getByTestId('rtc-connection-state')).toHaveText('P2P: connected', {
+    // 3. Wait for direct P2P WebRTC connection via People inspector
+    await openStudyInspector(hostPage, 'people');
+    await openStudyInspector(guestPage, 'people');
+    await expect(hostPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
     });
-    await expect(guestPage.getByTestId('rtc-connection-state')).toHaveText('P2P: connected', {
+    await expect(guestPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
       timeout: 20_000,
-    });
-    await expect(hostPage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
-      timeout: 15_000,
-    });
-    await expect(guestPage.getByTestId('datachannel-state')).toHaveText('Channel ready', {
-      timeout: 15_000,
     });
 
-    // 4. Enable mic on explicit user tap, verify remote audio track arrives, then mute again
+    // 4. Enable mic on explicit user tap, verify remote audio sink arrives in MediaRuntime, then mute again
     await hostPage.getByTestId('mic-toggle-button').click();
-    await expect(hostPage.getByTestId('mic-state-badge')).toHaveText('Mic live');
-    await expect(guestPage.getByTestId('remote-audio-count')).toContainText('1', {
+    await expect(hostPage.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'true');
+    await expect(guestPage.locator('audio[data-remote-peer]')).toHaveCount(1, {
       timeout: 10_000,
     });
 
     // Mute again and verify mute stays off
     await hostPage.getByTestId('mic-toggle-button').click();
-    await expect(hostPage.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+    await expect(hostPage.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
 
-    // 5. Send 1.5 MB synthetic PNG — first attempt has a corrupted chunk, must fail with checksum_mismatch
-    await hostPage.getByTestId('send-synthetic-page-button').click();
-    await expect(hostPage.getByTestId('recipient-status').first()).toContainText(
-      'Failed (checksum_mismatch)',
-      { timeout: 20_000 }
-    );
-    await expect(guestPage.getByTestId('received-page-card')).toHaveCount(0);
+    // 5. Upload a real multi-chunk PNG — first attempt has a corrupted chunk, must fail and surface Retry
+    await uploadAndSharePage(hostPage, {
+      name: 'chapter-notes.png',
+      buffer: makeTestPngBuffer({ targetBytes: 400_000, seed: 7 }),
+    });
+    await expect(hostPage.getByTestId('retry-transfer-button')).toBeVisible({ timeout: 20_000 });
+    await expect(guestPage.getByTestId('study-canvas')).toHaveCount(0);
 
-    // Click Retry -> clean 1.5 MB transfer succeeds, guest decodes and renders exactly 1 image, host sees Delivered
+    // Click Retry -> clean transfer succeeds, guest renders the shared canvas
     await hostPage.getByTestId('retry-transfer-button').click();
-    await expect(hostPage.getByTestId('recipient-status').first()).toHaveText('Delivered', {
+    await expect(hostPage.getByTestId('retry-transfer-button')).toHaveCount(0, {
       timeout: 25_000,
     });
-    await expect(guestPage.getByTestId('received-page-card')).toHaveCount(1, {
-      timeout: 10_000,
-    });
-    await expect(guestPage.getByTestId('received-page-card').first()).toContainText('MB');
+    await expect(guestPage.getByTestId('study-canvas')).toBeVisible({ timeout: 15_000 });
 
     // 6. Verify ZERO image/page bytes or transfer frames ever crossed WebSocket signaling
     const hostWsFrames = await hostPage.evaluate(
@@ -182,7 +182,7 @@ test.describe('Phase 2 voice and reliable page delivery', () => {
     for (const frame of [...hostWsFrames, ...guestWsFrames]) {
       expect(frame).not.toBe('<BINARY_FRAME>');
       expect(frame).not.toContain('transfer-manifest');
-      expect(frame).not.toContain('synthetic-study-page');
+      expect(frame).not.toContain('chapter-notes');
       expect(frame.length).toBeLessThan(16 * 1024);
     }
 

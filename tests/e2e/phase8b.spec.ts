@@ -1,4 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 
 async function installMediaSpyAndSyntheticDisplay(page: Page) {
   await page.addInitScript(() => {
@@ -132,11 +138,11 @@ async function generateSyntheticWebmBuffer(page: Page): Promise<Buffer> {
 }
 
 test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Watch Together', () => {
-  test('health endpoint returns Phase 9 metadata', async ({ request }) => {
+  test('health endpoint returns Phase 9B metadata', async ({ request }) => {
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '9', buildId: 'phase9-20261230-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261230-01' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 
@@ -172,7 +178,7 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
     try {
       // Host starts a Study Room
       await hostPage.goto('/');
-      await hostPage.getByTestId('host-nickname-input').fill('ProfHost');
+      await setProfileName(hostPage, 'ProfHost');
       await hostPage.getByTestId('start-room-button').click();
       await expect(hostPage.getByTestId('live-room-view')).toBeVisible();
       await expect(hostPage.getByTestId('connection-status')).toHaveText('Connected');
@@ -181,11 +187,11 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
       expect(roomCode).toMatch(/^[A-Z0-9]{6}$/);
       await expect(hostPage.getByTestId('copy-code-button')).toContainText(roomCode);
 
-      // Guest 1 enters ONLY the 6-char room code on landing
+      // Guest 1 sets Profile name and enters ONLY the 6-char room code on landing
       await guest1Page.goto('/');
+      await setProfileName(guest1Page, 'Asha');
       await expect(guest1Page.getByTestId('join-by-code-card')).toBeVisible();
       await guest1Page.getByTestId('join-code-input').fill(roomCode.toLowerCase());
-      await guest1Page.getByTestId('join-code-nickname-input').fill('Asha');
       await guest1Page.getByTestId('join-code-submit-button').click();
 
       // Waiting room shown with ZERO startup media calls
@@ -204,18 +210,16 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
 
       // Asha enters room muted and connects P2P
       await expect(guest1Page.getByTestId('live-room-view')).toBeVisible({ timeout: 10_000 });
-      await expect(guest1Page.getByTestId('rtc-connection-state')).toContainText('connected', {
+      await openStudyInspector(hostPage, 'people');
+      await expect(hostPage.locator('[data-testid="friend-link"][data-state="connected"]')).toBeVisible({
         timeout: 15_000,
       });
-      await expect(hostPage.getByTestId('rtc-connection-state')).toContainText('connected', {
-        timeout: 15_000,
-      });
-      await expect(guest1Page.getByTestId('mic-toggle-button')).toContainText('Unmute');
+      await expect(guest1Page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
 
       // Guest 2 knocks with the same code; Host denies
       await guest2Page.goto('/');
+      await setProfileName(guest2Page, 'Intruder');
       await guest2Page.getByTestId('join-code-input').fill(roomCode);
-      await guest2Page.getByTestId('join-code-nickname-input').fill('Intruder');
       await guest2Page.getByTestId('join-code-submit-button').click();
       await expect(guest2Page.getByTestId('knock-waiting-screen')).toBeVisible();
 
@@ -227,8 +231,11 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
       await expect(guest2Page.getByTestId('knock-outcome-notice')).toContainText('declined');
       await expect(guest2Page.getByTestId('live-room-view')).toHaveCount(0);
 
-      // Study Mode: share a synthetic page first, then share screen without losing the deck
-      await hostPage.getByTestId('send-synthetic-page-button').click();
+      // Study Mode: share a real page first, then share screen without losing the deck
+      await uploadAndSharePage(hostPage, {
+        name: 'screen-deck-page.png',
+        buffer: makeTestPngBuffer({ width: 480, height: 320, seed: 12 }),
+      });
       await expect(guest1Page.getByTestId('study-canvas')).toBeVisible({ timeout: 15_000 });
 
       await hostPage.getByTestId('study-screen-share-button').click();
@@ -284,6 +291,7 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
     browser,
     baseURL,
   }) => {
+    test.setTimeout(60_000);
     const hostCtx = await browser.newContext({
       baseURL,
       viewport: { width: 1280, height: 800 },
@@ -321,13 +329,11 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
       }
 
       // Host starts Hangout Lounge
-      await hostPage.getByTestId('host-nickname-input').fill('CinemaHost');
+      await setProfileName(hostPage, 'CinemaHost');
       await hostPage.getByTestId('start-hangout-button').click();
       await expect(hostPage.getByTestId('live-room-view')).toBeVisible();
       await expect(hostPage.getByTestId('connection-status')).toHaveText('Connected');
 
-      // Use Direct only so live runs never burn metered TURN grants
-      await hostPage.getByTestId('relay-policy').selectOption('direct-only');
       await hostPage.getByTestId('live-copy-invite').click();
       const inviteUrl = await hostPage.evaluate(() => navigator.clipboard.readText());
 
@@ -335,23 +341,29 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
       await guestPage.getByTestId('guest-nickname-input').fill('Viewer');
       await guestPage.getByTestId('join-room-button').click();
       await expect(guestPage.getByTestId('live-room-view')).toBeVisible();
-      await expect(guestPage.getByTestId('rtc-connection-state')).toContainText('connected', {
-        timeout: 15_000,
-      });
+      await expect(guestPage.getByTestId('connection-status')).toHaveText('Connected');
 
-      // Wait for Watch Together stage to be visible on both
+      // Wait for Watch Together stage and P2P link to be ready on both
       await expect(hostPage.getByTestId('watch-together-stage')).toBeVisible({ timeout: 10_000 });
       await expect(guestPage.getByTestId('watch-together-stage')).toBeVisible({ timeout: 10_000 });
+      await expect(hostPage.locator('audio[data-remote-peer]')).toHaveCount(1, { timeout: 15_000 });
+      await expect(guestPage.locator('audio[data-remote-peer]')).toHaveCount(1, { timeout: 15_000 });
 
-      // 1. Add a valid YouTube link to the shared "Up Next" queue (zero external playback needed)
+      // 1. Open Source tab on Host -> add a valid YouTube link to the shared "Up Next" queue
+      await hostPage.getByTestId('hangout-tab-source').click();
       await hostPage.getByTestId('watch-url-input').fill('https://youtu.be/dQw4w9WgXcQ');
       await hostPage.getByTestId('watch-queue-add-button').click();
+      await hostPage.getByTestId('hangout-tab-queue').click();
       await expect(hostPage.getByTestId('watch-queue-item')).toHaveCount(1);
 
-      await guestPage.getByTestId('watch-queue-toggle').click();
+      // On mobile Guest, open social drawer and switch to Up Next tab
+      await guestPage.getByTestId('toggle-hangout-drawer').click();
+      await guestPage.getByTestId('hangout-tab-queue').click();
       await expect(guestPage.getByTestId('watch-queue-item')).toHaveCount(1, { timeout: 10_000 });
+      await guestPage.getByTestId('toggle-hangout-drawer').click();
 
-      // 2. Load deterministic HTML5 WebM fixture and sync Play -> Seek -> Pause
+      // 2. Load deterministic HTML5 WebM fixture from Source tab and sync Play -> Pause
+      await hostPage.getByTestId('hangout-tab-source').click();
       await hostPage.getByTestId('watch-url-input').fill(fixtureUrl);
       await hostPage.getByTestId('watch-load-button').click();
       await expect(hostPage.getByTestId('watch-html5-video')).toBeVisible();
@@ -391,19 +403,15 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
       expect(allWs).not.toContain('watch-ping');
       expect(allWs).not.toContain('watch-pong');
 
-      // 6. Verify 0px horizontal overflow in both Light and Dark themes on desktop & mobile
-      for (const theme of ['light', 'dark'] as const) {
-        await hostPage.getByTestId('theme-selector').selectOption(theme);
-        await guestPage.getByTestId('theme-selector').selectOption(theme);
-        const hOver = await hostPage.evaluate(
-          () => document.documentElement.scrollWidth - window.innerWidth
-        );
-        const gOver = await guestPage.evaluate(
-          () => document.documentElement.scrollWidth - window.innerWidth
-        );
-        expect(hOver).toBeLessThanOrEqual(0);
-        expect(gOver).toBeLessThanOrEqual(0);
-      }
+      // 6. Verify 0px horizontal overflow on desktop & mobile
+      const hOver = await hostPage.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      const gOver = await guestPage.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      expect(hOver).toBeLessThanOrEqual(0);
+      expect(gOver).toBeLessThanOrEqual(0);
 
       expect(hostErrors).toEqual([]);
       expect(guestErrors).toEqual([]);

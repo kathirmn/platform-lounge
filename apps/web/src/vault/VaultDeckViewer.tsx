@@ -4,10 +4,10 @@ import {
   normalizedToViewport,
   type ViewportTransform,
 } from '@platform-lounge/ink';
+import { exportVaultDeckToPdf } from './exportVaultDeck';
 import type { VaultDeckRecord } from './types';
 
 export interface VaultDeckViewerProps {
-  readonly exportNow?: boolean;
   readonly deck: VaultDeckRecord;
   readonly onClose: () => void;
   readonly onDelete: (vaultId: string) => void;
@@ -16,28 +16,14 @@ export interface VaultDeckViewerProps {
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
 
-async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
-  if (typeof blob.arrayBuffer === 'function') {
-    return new Uint8Array(await blob.arrayBuffer());
-  }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (reader.result instanceof ArrayBuffer) {
-        resolve(new Uint8Array(reader.result));
-      } else {
-        reject(new Error('Could not read saved page image.'));
-      }
-    };
-    reader.onerror = () => reject(new Error('Could not read saved page image.'));
-    reader.readAsArrayBuffer(blob);
-  });
-}
-
-export function VaultDeckViewer({ deck, onClose, onDelete, exportNow }: VaultDeckViewerProps) {
+export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProps) {
   const [pageIndex, setPageIndex] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [notesOpen, setNotesOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1040 : true
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
   const [showFollowUpAnswer, setShowFollowUpAnswer] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -205,67 +191,22 @@ export function VaultDeckViewer({ deck, onClose, onDelete, exportNow }: VaultDec
     renderCanvas();
   }, [renderCanvas, imageNonce]);
 
-  const started = useRef(false);
-  useEffect(() => {
-    if (exportNow && !started.current) {
-      started.current = true;
-      void handleExportOfflinePdf();
-    }
-  });
-
   const handleExportOfflinePdf = async () => {
     setExporting(true);
     setExportError(null);
-    let downloadUrl: string | null = null;
     try {
-      // Dynamic import keeps pdf-lib out of the initial bundle and works 100% offline.
-      const { buildLocalDeckPdf, compositeApprovedPageWithInk } = await import(
-        '@platform-lounge/export'
-      );
-      const sheets = [];
-      for (const page of deck.pages) {
-        const bytes = await blobToUint8Array(page.imageBlob);
-        const composited = await compositeApprovedPageWithInk({
-          imageBytes: bytes,
-          mimeType: page.mimeType,
-          width: page.width,
-          height: page.height,
-          orientation: page.orientation,
-          strokes: page.strokes.map((s) => ({
-            ...s,
-            authorPeerId: 'vault',
-            createdAt: 0,
-          })),
-        });
-        sheets.push({
-          imageBytes: composited.bytes,
-          imageMimeType: composited.mimeType,
-          correction: page.correction,
-          explanation: page.explanation,
-          resolution: page.status,
-          followUpQuestion: page.followUpQuestion ?? '',
-          followUpAnswer: page.followUpAnswer ?? '',
-        });
-      }
-      const pdfResult = await buildLocalDeckPdf(sheets);
-      const pdfCopy = new Uint8Array(pdfResult.bytes.byteLength);
-      pdfCopy.set(pdfResult.bytes);
-      downloadUrl = URL.createObjectURL(new Blob([pdfCopy.buffer], { type: 'application/pdf' }));
-      const anchor = document.createElement('a');
-      anchor.href = downloadUrl;
-      anchor.download = `study-vault-${deck.pageCount}-pages.pdf`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
+      await exportVaultDeckToPdf(deck);
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'Could not export offline PDF.');
     } finally {
-      if (downloadUrl) {
-        const toRevoke = downloadUrl;
-        setTimeout(() => URL.revokeObjectURL(toRevoke), 1000);
-      }
       setExporting(false);
     }
+  };
+
+  const handleConfirmedDelete = () => {
+    setMenuOpen(false);
+    if (!window.confirm('Delete this saved deck from this device?')) return;
+    onDelete(deck.vaultId);
   };
 
   if (!currentPage) {
@@ -274,34 +215,172 @@ export function VaultDeckViewer({ deck, onClose, onDelete, exportNow }: VaultDec
 
   return (
     <section
-      className="vault-viewer-card"
+      className="vault-viewer-layout"
       aria-labelledby="vault-viewer-heading"
       data-testid="vault-deck-viewer"
     >
-      <div className="panel-header">
-        <div>
-          <p className="eyebrow">Offline • {deck.pageCount} pages</p>
-          <h2 id="vault-viewer-heading" className="section-title" data-testid="vault-viewer-title">
-            {deck.title}
-          </h2>
-        </div>
-        <div className="canvas-meta-badges">
-          <span className="badge badge-neutral" data-testid="vault-page-indicator">
-            Page {pageIndex + 1} of {deck.pages.length}
-          </span>
-          <span
-            className={`badge ${currentPage.status === 'group-answer' ? 'badge-success' : 'badge-warning'}`}
-            data-testid="vault-page-status"
+      <header className="vault-viewer-bar">
+        <div className="vault-viewer-bar-left">
+          <button
+            type="button"
+            className="btn btn-secondary btn-compact"
+            onClick={onClose}
+            data-testid="vault-close-viewer"
           >
-            {currentPage.status === 'group-answer' ? 'Group answer' : 'Unresolved'}
+            ← Back
+          </button>
+          <h1 id="vault-viewer-heading" className="vault-viewer-title" data-testid="vault-viewer-title">
+            {deck.title}
+          </h1>
+          <span className="badge badge-neutral" data-testid="vault-page-indicator">
+            Page {pageIndex + 1} / {deck.pages.length}
           </span>
         </div>
+
+        <div className="vault-viewer-bar-right">
+          <button
+            type="button"
+            className="btn btn-secondary btn-compact"
+            aria-expanded={notesOpen}
+            onClick={() => setNotesOpen((v) => !v)}
+            data-testid="vault-toggle-notes"
+          >
+            {notesOpen ? 'Hide notes' : 'Notes'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-compact"
+            disabled={exporting}
+            onClick={() => {
+              void handleExportOfflinePdf();
+            }}
+            data-testid="vault-export-pdf"
+          >
+            {exporting ? 'Exporting…' : 'Export PDF'}
+          </button>
+          <div className="vault-menu-wrap">
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="More vault actions"
+              onClick={() => setMenuOpen((v) => !v)}
+              data-testid="vault-more-menu"
+            >
+              ⋯
+            </button>
+            {menuOpen && (
+              <div className="vault-overflow-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="btn btn-danger btn-compact"
+                  onClick={handleConfirmedDelete}
+                  data-testid="vault-delete-active"
+                >
+                  Delete deck
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className={`vault-viewer-body${notesOpen ? ' with-notes' : ''}`}>
+        <div ref={stageRef} className="vault-viewer-stage">
+          <canvas
+            ref={canvasRef}
+            className="study-canvas-el"
+            style={{ touchAction: 'none', cursor: 'grab' }}
+            onPointerDown={(e) => {
+              panStartRef.current = {
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                origPanX: pan.x,
+                origPanY: pan.y,
+              };
+            }}
+            onPointerMove={(e) => {
+              if (panStartRef.current?.pointerId === e.pointerId) {
+                setPan({
+                  x: panStartRef.current.origPanX + (e.clientX - panStartRef.current.startX),
+                  y: panStartRef.current.origPanY + (e.clientY - panStartRef.current.startY),
+                });
+              }
+            }}
+            onPointerUp={(e) => {
+              if (panStartRef.current?.pointerId === e.pointerId) {
+                panStartRef.current = null;
+              }
+            }}
+            data-testid="vault-viewer-canvas"
+            data-stroke-count={currentPage.strokes.length}
+          />
+          {exportError && (
+            <div className="feedback feedback-error vault-export-error" role="alert">
+              {exportError}
+            </div>
+          )}
+        </div>
+
+        {notesOpen && (
+          <aside className="vault-viewer-notes" aria-label="Corrections and follow-up" data-testid="vault-page-notes">
+            <div className="vault-notes-header">
+              <strong>Notes</strong>
+              <span
+                className={`badge ${currentPage.status === 'group-answer' ? 'badge-success' : 'badge-warning'}`}
+                data-testid="vault-page-status"
+              >
+                {currentPage.status === 'group-answer' ? 'Group answer' : 'Unresolved'}
+              </span>
+            </div>
+            <dl className="pdf-summary-preview">
+              <div>
+                <dt>Agreed correction</dt>
+                <dd data-testid="vault-page-correction">
+                  {currentPage.correction || 'No correction recorded.'}
+                </dd>
+              </div>
+              <div>
+                <dt>Why</dt>
+                <dd data-testid="vault-page-explanation">
+                  {currentPage.explanation || 'No explanation recorded.'}
+                </dd>
+              </div>
+              {currentPage.followUpQuestion && (
+                <div>
+                  <dt>Follow-up check problem</dt>
+                  <dd>
+                    <div>{currentPage.followUpQuestion}</div>
+                    {currentPage.followUpAnswer && (
+                      <div style={{ marginTop: '0.35rem' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-compact"
+                          onClick={() => setShowFollowUpAnswer((v) => !v)}
+                          data-testid="vault-toggle-answer"
+                        >
+                          {showFollowUpAnswer ? 'Hide answer' : 'Show answer'}
+                        </button>
+                        {showFollowUpAnswer && (
+                          <p style={{ marginTop: '0.35rem' }} data-testid="vault-followup-answer">
+                            {currentPage.followUpAnswer}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </aside>
+        )}
       </div>
 
-      <div className="canvas-toolbar">
-        <input type="range" min={1} max={deck.pageCount} value={pageIndex+1} aria-label="Page"
-          onChange={e => setPageIndex(Number(e.target.value)-1)}/>
-        <div className="canvas-tool-group">
+      <footer className="vault-viewer-footer">
+        <div className="vault-scrubber-group">
           <button
             type="button"
             className="btn btn-secondary btn-compact"
@@ -309,8 +388,16 @@ export function VaultDeckViewer({ deck, onClose, onDelete, exportNow }: VaultDec
             onClick={() => setPageIndex((i) => Math.max(0, i - 1))}
             data-testid="vault-prev-page"
           >
-            Previous
+            Prev
           </button>
+          <input
+            type="range"
+            min={1}
+            max={Math.max(1, deck.pages.length)}
+            value={pageIndex + 1}
+            aria-label="Page scrubber"
+            onChange={(e) => setPageIndex(Number(e.target.value) - 1)}
+          />
           <button
             type="button"
             className="btn btn-secondary btn-compact"
@@ -322,7 +409,7 @@ export function VaultDeckViewer({ deck, onClose, onDelete, exportNow }: VaultDec
           </button>
         </div>
 
-        <div className="canvas-tool-group">
+        <div className="vault-zoom-group">
           <button
             type="button"
             className="btn btn-secondary btn-compact"
@@ -355,116 +442,7 @@ export function VaultDeckViewer({ deck, onClose, onDelete, exportNow }: VaultDec
             Reset
           </button>
         </div>
-      </div>
-
-      <div ref={stageRef} className="study-canvas-stage">
-        <canvas
-          ref={canvasRef}
-          className="study-canvas-el"
-          style={{ touchAction: 'none', cursor: 'grab' }}
-          onPointerDown={(e) => {
-            panStartRef.current = {
-              pointerId: e.pointerId,
-              startX: e.clientX,
-              startY: e.clientY,
-              origPanX: pan.x,
-              origPanY: pan.y,
-            };
-          }}
-          onPointerMove={(e) => {
-            if (panStartRef.current?.pointerId === e.pointerId) {
-              setPan({
-                x: panStartRef.current.origPanX + (e.clientX - panStartRef.current.startX),
-                y: panStartRef.current.origPanY + (e.clientY - panStartRef.current.startY),
-              });
-            }
-          }}
-          onPointerUp={(e) => {
-            if (panStartRef.current?.pointerId === e.pointerId) {
-              panStartRef.current = null;
-            }
-          }}
-          data-testid="vault-viewer-canvas"
-          data-stroke-count={currentPage.strokes.length}
-        />
-      </div>
-
-      <details open className="vault-notes"><summary>Corrections and follow-up</summary>
-      <dl className="pdf-summary-preview" data-testid="vault-page-notes">
-        <div>
-          <dt>Agreed correction</dt>
-          <dd data-testid="vault-page-correction">
-            {currentPage.correction || 'No correction recorded.'}
-          </dd>
-        </div>
-        <div>
-          <dt>Why</dt>
-          <dd data-testid="vault-page-explanation">
-            {currentPage.explanation || 'No explanation recorded.'}
-          </dd>
-        </div>
-        {currentPage.followUpQuestion && (
-          <div>
-            <dt>Follow-up check problem</dt>
-            <dd>
-              <div>{currentPage.followUpQuestion}</div>
-              {currentPage.followUpAnswer && (
-                <div style={{ marginTop: '0.35rem' }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-compact"
-                    onClick={() => setShowFollowUpAnswer((v) => !v)}
-                    data-testid="vault-toggle-answer"
-                  >
-                    {showFollowUpAnswer ? 'Hide answer' : 'Show answer'}
-                  </button>
-                  {showFollowUpAnswer && (
-                    <p style={{ marginTop: '0.35rem' }} data-testid="vault-followup-answer">
-                      {currentPage.followUpAnswer}
-                    </p>
-                  )}
-                </div>
-              )}
-            </dd>
-          </div>
-        )}
-      </dl></details>
-
-      {exportError && (
-        <div className="feedback feedback-error" role="alert">
-          {exportError}
-        </div>
-      )}
-
-      <div className="action-row" style={{ marginTop: '0.85rem' }}>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={exporting}
-          onClick={() => {
-            void handleExportOfflinePdf();
-          }}
-          data-testid="vault-export-pdf"
-        >
-          {exporting ? 'Exporting PDF…' : 'Export PDF'}
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => onDelete(deck.vaultId)}
-          data-testid="vault-delete-active"
-        >
-          Delete deck
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={onClose}
-          data-testid="vault-close-viewer"
-        >
-          ← Back to Lounge
-        </button>
-      </div>
+      </footer>
     </section>
   );
 }

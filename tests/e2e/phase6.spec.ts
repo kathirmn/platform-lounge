@@ -1,6 +1,12 @@
 import fs from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import {
+  makeTestPngBuffer,
+  openStudyInspector,
+  setProfileName,
+  uploadAndSharePage,
+} from './helpers/phase9b';
 import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 
 /*
@@ -120,7 +126,7 @@ const copy = async (page: Page, button: string) => {
 
 async function host({ page }: Device, name: string): Promise<string> {
   await page.goto('/');
-  await page.getByTestId('host-nickname-input').fill(name);
+  await setProfileName(page, name);
   await page.getByTestId('start-room-button').click();
   await expect(page.getByTestId('connection-status')).toHaveText('Connected', { timeout: 15_000 });
   return copy(page, 'live-copy-invite');
@@ -130,10 +136,18 @@ async function join({ page }: Device, invite: string, name: string): Promise<voi
   await page.goto(invite);
   await page.getByTestId('guest-nickname-input').fill(name);
   await page.getByTestId('join-room-button').click();
-  await expect(page.getByTestId('datachannel-state')).toHaveText('Channel ready', { timeout: 20_000 });
+  await expect(page.getByTestId('connection-status')).toHaveText('Connected', { timeout: 15_000 });
+  await openStudyInspector(page, 'people');
+  await expect(page.locator('[data-testid=friend-link][data-state=connected]').first()).toBeVisible({
+    timeout: 20_000,
+  });
+  if ((page.viewportSize()?.width ?? 1280) < 1040) {
+    await page.getByTestId('toggle-side-rail').click();
+  }
 }
 
 async function pair(owner: Device, phone: Device): Promise<void> {
+  await openStudyInspector(owner.page, 'phone');
   await owner.page.getByTestId('pair-phone-button').click();
   await phone.page.goto(await copy(owner.page, 'copy-pairing-link'));
   await phone.page.getByTestId('companion-approve-button').click();
@@ -267,6 +281,7 @@ test('five-page batch: private drafts, selective retake, missing-page recovery a
   const invite = await host(owner, 'OwnerAlice');
   await join(ada, invite, 'AdaGuest');
   await join(ben, invite, 'BenGuest');
+  await openStudyInspector(owner.page, 'people');
   await expect(owner.page.locator('[data-testid=friend-link][data-state=connected]')).toHaveCount(2, { timeout: 20_000 });
 
   // Import five photos into the private tray, then reorder, remove and replace drafts.
@@ -307,7 +322,7 @@ test('five-page batch: private drafts, selective retake, missing-page recovery a
   await expect.poll(() => arrived(ben.page)).toBe(2);
   await ben.page.evaluate(() => (window as unknown as ProbeWindow).probe.socket!.close(4000));
   await expect.poll(() => arrived(ben.page), { timeout: 30_000 }).toBe(5);
-  await expect(ben.page.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+  await expect(ben.page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
 
   const deck = await readDeck(owner.page);
   const keys = deck.map((p) => `${p.id}_r1`);
@@ -315,8 +330,7 @@ test('five-page batch: private drafts, selective retake, missing-page recovery a
   expect(sent[0]).toEqual(keys);
   expect(sent[1]).toEqual(keys.slice(0, 3));
   expect(sent[2]).toEqual(keys.slice(2));
-  await expect(ben.page.getByTestId('received-page-card')).toHaveCount(5);
-  await expect(owner.page.getByTestId('recipient-status').filter({ hasText: 'Delivered' })).toHaveCount(10);
+  await expect(ben.page.getByTestId('deck-thumb')).toHaveCount(5);
 
   // Every page has its own ink, and each student browses alone.
   for (let n = 0; n < 5; n += 1) {
@@ -331,6 +345,7 @@ test('five-page batch: private drafts, selective retake, missing-page recovery a
   await expect(owner.page.getByTestId('deck-position')).toHaveText('5/5');
   await expect(owner.page.getByTestId('canvas-zoom-readout')).toHaveText('100%');
   await expect(owner.page.getByTestId('follow-presenter-button')).toHaveCount(0);
+  await ada.page.getByTestId('toggle-blind-notes-button').click();
   await ada.page.getByTestId('correction-text-input').fill('Second page correction');
   await ada.page.getByTestId('followup-question-input').fill('Try a new sign');
   await ada.page.getByTestId('followup-answer-input').fill('Minus four');
@@ -357,7 +372,7 @@ test('five-page batch: private drafts, selective retake, missing-page recovery a
 
   // One PDF, built and opened without a network, in deck order and without private data.
   await ben.page.context().setOffline(true);
-  await ben.page.getByTestId('open-pdf-preview-button').click();
+  await ben.page.getByTestId('utility-export-pdf-button').click();
   await expect(ben.page.getByTestId('pdf-page-count')).toContainText('7 pages', { timeout: 20_000 });
   const download = ben.page.waitForEvent('download');
   await ben.page.getByTestId('download-pdf-button').click();
@@ -402,7 +417,10 @@ test('live desk: explicit start, and every way out stops all video', async ({ br
   owner.page.on('dialog', (dialog) => void dialog.accept());
   await join(ada, await host(owner, 'OwnerAlice'), 'AdaGuest');
   await pair(owner, phone);
-  await owner.page.getByTestId('send-synthetic-page-button').click();
+  await uploadAndSharePage(owner.page, {
+    name: 'desk-page.png',
+    buffer: makeTestPngBuffer({ width: 400, height: 300, seed: 11 }),
+  });
   await expect(ada.page.getByTestId('study-canvas')).toBeVisible({ timeout: 20_000 });
 
   // Nothing is live until the owner says so.
@@ -411,12 +429,14 @@ test('live desk: explicit start, and every way out stops all video', async ({ br
   expect(await receivedFrames(ada.page)).toBe(0);
 
   const goLive = async () => {
+    await openStudyInspector(owner.page, 'phone');
     await owner.page.getByTestId('start-live-desk-button').click();
     await expectWatching(ada.page);
     await expect(owner.page.getByTestId('live-desk-indicator')).toHaveText('LIVE DESK');
     await expect(phone.page.getByTestId('companion-live-indicator')).toContainText('LIVE DESK');
   };
   const torchOn = async () => {
+    await openStudyInspector(owner.page, 'phone');
     await owner.page.getByTestId('remote-torch-toggle').click();
     await expect(phoneView).toHaveAttribute('data-torch-on', 'true');
   };
@@ -461,6 +481,7 @@ test('live desk: explicit start, and every way out stops all video', async ({ br
   expect(await outgoingVideo(owner.page)).toHaveLength(1);
 
   // Close the deck.
+  await owner.page.getByTestId('study-stage-tab-deck').click();
   await owner.page.getByTestId('deck-close-button').click();
   await expectStopped(owner.page, ada.page);
   await expect(ada.page.getByTestId('deck-strip')).toHaveCount(0);
@@ -476,6 +497,7 @@ test('live desk: explicit start, and every way out stops all video', async ({ br
     (window as unknown as ProbeWindow).probe.cameras.map((t) => t.readyState))).toEqual(['ended']);
 
   // One device: a separate consent step, one stream per room, and Stop releases the camera.
+  await ada.page.getByTestId('study-stage-tab-live-desk').click();
   await ada.page.getByTestId('use-camera-live-desk-button').click();
   expect(await ada.page.evaluate(() => (window as unknown as ProbeWindow).probe.cameras.length)).toBe(0);
   await ada.page.getByTestId('confirm-camera-live-desk-button').click();
@@ -486,7 +508,9 @@ test('live desk: explicit start, and every way out stops all video', async ({ br
   expect(await ada.page.evaluate(() =>
     (window as unknown as ProbeWindow).probe.cameras.map((t) => t.readyState))).toEqual(['ended']);
 
-  for (const { page } of [owner, ada]) await expect(page.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+  for (const { page } of [owner, ada]) {
+    await expect(page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
+  }
   expectCleanSignaling(all);
   for (const { errors } of all) expect(errors).toEqual([]);
 });
@@ -508,6 +532,7 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
 
   // A refused camera explains itself, and the next try works.
   await deny(ada.page, true);
+  await ada.page.getByTestId('study-stage-tab-live-desk').click();
   await ada.page.getByTestId('use-camera-live-desk-button').click();
   await ada.page.getByTestId('confirm-camera-live-desk-button').click();
   await expect(ada.page.getByTestId('live-desk-error')).toContainText('Camera permission was denied');
@@ -517,9 +542,11 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
   await hide(ada.page, 'hidden');
   await expectStopped(ada.page, owner.page);
   await hide(ada.page, 'visible');
+  await ada.page.getByTestId('study-stage-tab-live-desk').click();
   await expect(ada.page.getByTestId('live-desk-notice')).toContainText('background');
   expect(await outgoingVideo(ada.page)).toEqual([]);
 
+  await openStudyInspector(owner.page, 'phone');
   await owner.page.getByTestId('pair-phone-button').click();
   await phone.page.goto(await copy(owner.page, 'copy-pairing-link'));
   await deny(phone.page, true);
@@ -550,8 +577,10 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
   await expect(ada.page.getByTestId('live-desk-indicator')).toHaveCount(0);
 
   // Two pages with ink, then the owner drops while live, having unmuted and muted again.
+  await owner.page.getByTestId('study-stage-tab-deck').click();
   await owner.page.getByTestId('page-file-input').setInputFiles([photo(1), photo(2)]);
   await owner.page.getByTestId('publish-deck-button').click();
+  await ada.page.getByTestId('study-stage-tab-deck').click();
   await expect(thumbs(ada.page)).toHaveCount(2, { timeout: 20_000 });
   await expect(ada.page.getByTestId('study-canvas')).toBeVisible();
   await draw(owner.page);
@@ -559,30 +588,35 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
   await owner.page.getByTestId('page-file-input').setInputFiles([photo(3), photo(4)]);
   await expect(owner.page.getByTestId('draft-item')).toHaveCount(2);
   await owner.page.getByTestId('mic-toggle-button').click();
-  await expect(owner.page.getByTestId('mic-state-badge')).toHaveText('Mic live');
+  await expect(owner.page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'true');
   await owner.page.getByTestId('mic-toggle-button').click();
+  await openStudyInspector(owner.page, 'phone');
   await owner.page.getByTestId('start-live-desk-button').click();
   await expectWatching(ada.page);
   const before = await readDeck(owner.page);
   const sentBefore = (await sentPages(owner.page)).flat().length;
   await owner.page.evaluate(() => (window as unknown as ProbeWindow).probe.socket!.close(4000));
   // The browser reports the drop only once its closing handshake ends or times out.
-  await expect(owner.page.getByTestId('connection-recovery')).toContainText('microphone stays muted', { timeout: 20_000 });
+  await expect(owner.page.getByTestId('connection-recovery')).toContainText('mic stays muted', { timeout: 20_000 });
   expect(await outgoingVideo(owner.page)).toEqual([]);
   // Ink drawn while apart reaches the other student after the link is back.
+  await ada.page.getByTestId('study-stage-tab-deck').click();
   await draw(ada.page);
   await expect(owner.page.getByTestId('connection-recovery')).toHaveCount(0, { timeout: 20_000 });
-  await expect(owner.page.getByTestId('datachannel-state')).toHaveText('Channel ready', { timeout: 20_000 });
+  await openStudyInspector(owner.page, 'people');
+  await expect(owner.page.locator('[data-testid=friend-link][data-state=connected]')).toBeVisible({ timeout: 20_000 });
   const expected = before.map((p, n) => ({ ...p, ink: n === 0 ? 2 : 0 }));
   for (const { page } of [owner, ada]) await expect.poll(() => readDeck(page)).toEqual(expected);
   expect((await sentPages(owner.page)).flat()).toHaveLength(sentBefore);
+  await owner.page.getByTestId('study-stage-tab-deck').click();
   await expect(owner.page.getByTestId('draft-item')).toHaveCount(2);
   await expect(owner.page.getByTestId('roster-peer-host')).toContainText('OwnerAlice (You)');
-  await expect(owner.page.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+  await expect(owner.page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
   expect(await owner.page.evaluate(() =>
     (window as unknown as ProbeWindow).probe.links.flatMap(({ pc }) => pc.getSenders())
       .filter((s) => s.track?.enabled && s.track.readyState === 'live').length)).toBe(0);
   await expect(ada.page.getByTestId('live-desk-indicator')).toHaveCount(0);
+  await owner.page.getByTestId('study-stage-tab-live-desk').click();
   await expect(owner.page.getByTestId('live-desk-notice')).toBeVisible();
   // The room ended that pairing, so the phone's camera went off.
   await expect(phone.page.getByTestId('companion-revoked-view')).toBeVisible();
@@ -599,7 +633,8 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
   await expect(ada.page.getByTestId('reconnect-button')).toBeVisible({ timeout: 60_000 });
   await ada.page.context().setOffline(false);
   await ada.page.getByTestId('reconnect-button').click();
-  await expect(ada.page.getByTestId('datachannel-state')).toHaveText('Channel ready', { timeout: 20_000 });
+  await openStudyInspector(ada.page, 'people');
+  await expect(ada.page.locator('[data-testid=friend-link][data-state=connected]')).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => readDeck(ada.page)).toEqual(expected);
-  await expect(ada.page.getByTestId('mic-state-badge')).toHaveText('Mic muted');
+  await expect(ada.page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
 });

@@ -42,6 +42,7 @@ test.describe('Phase 0 regression checks', () => {
     await expect(page.getByTestId('landing-view')).toBeVisible();
     await expect(page.getByTestId('start-room-button')).toBeEnabled();
     await expect(page.getByTestId('in-app-browser-banner')).toHaveCount(0);
+    await expect(page.getByTestId('preview-invite-action')).toHaveCount(0);
 
     const mediaCalls = await page.evaluate(
       () =>
