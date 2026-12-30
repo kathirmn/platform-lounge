@@ -11,7 +11,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
 - [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5D local & live deployed automated checks pass; awaiting real-device 5G+ ↔ Wi-Fi TURN recovery and the physical 4-device Wi-Fi check)
 - [ ] Phase 6 — Scan a set of pages and pilot the app (`PENDING` — 6A–6C local & live deployed automated checks pass; awaiting real-device checks and the 6D campus pilot)
-- [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge local & live deployed automated checks pass; awaiting physical multi-device face-grid & screen-share check)
+- [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge & 7B Offline Study Vault / Installable PWA local & live deployed automated checks pass; awaiting physical multi-device face-grid/screen-share check and physical mobile "Add to Home Screen" & offline reopen check)
 
 ---
 
@@ -451,3 +451,46 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `ce1769e` to return cleanly to `31c4f68` (Phase 6D).
   - **Next selectable step**: Physical multi-device Hangout check (and remaining Phase 3–6 real-device/pilot checks). Do **not** start Phase 7B automatically.
+
+---
+
+### Phase 7B • Offline Study Vault, Installable PWA & Bundle Polish
+
+- Status — PENDING solely for physical mobile "Add to Home Screen" & offline reopen check. Local and live deployed automated checks: **PASS**. (All existing `PENDING` statuses for Phases 3–7A preserved untouched.)
+- Revision and files — Commit `10ae552` on `main`, build `phase7b-20261230-01`:
+  - Offline Study Vault (`IndexedDB`, browser-only, ₹0 / zero server storage): `apps/web/src/vault/types.ts`, `apps/web/src/vault/sanitize.ts`, `apps/web/src/vault/db.ts`, `apps/web/src/vault/VaultDeckViewer.tsx`, `apps/web/src/vault/VaultSection.tsx`, `apps/web/src/vault/vault.test.ts`
+  - Installable PWA & safe offline shell: `apps/web/public/manifest.webmanifest`, `apps/web/public/sw.js`, `apps/web/public/_headers`, `apps/web/public/icons/icon.svg`, `apps/web/public/icons/icon-192.png`, `apps/web/public/icons/icon-512.png`, `apps/web/index.html`, `apps/web/src/pwa/registerSw.ts`, `apps/web/src/pwa/useInstallPrompt.ts`, `apps/web/src/pwa/pwa.test.ts`, `apps/web/src/main.tsx`
+  - Vite code-splitting & room keyboard shortcuts: `apps/web/vite.config.ts`, `apps/web/src/room/useRoomShortcuts.ts`, `apps/web/src/room/useRoomShortcuts.test.ts`, `apps/web/src/canvas/StudyCanvas.tsx`, `apps/web/src/export/PdfPreviewModal.tsx`, `apps/web/src/room/RoomMediaPanel.tsx`, `apps/web/src/room/pilot.ts`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`
+  - Worker & E2E: `apps/worker/src/buildInfo.ts`, `tests/e2e/phase7b.spec.ts`, `tests/e2e/phase5cd.spec.ts`, `tests/e2e/phase6d.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes (run serially in order) —
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run build` (`protocol` + `ink` + `export` + `camera` + `rtc` + `transfer` + `web` production bundle; **ZERO Vite >500 kB chunk warnings** — `index` 216.29 kB / 63.13 kB gzip, `react-vendor` 221.82 kB / 69.02 kB gzip, lazy `pdf-vendor` 428.60 kB / 177.64 kB gzip, lazy `CompanionView` 25.40 kB, lazy `VaultDeckViewer` 8.57 kB, lazy `HangoutWorkspace` 6.57 kB, lazy `PdfPreviewModal` 4.83 kB) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: **175/175** tests passed across **31** files, including 10 new Phase 7B unit tests) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`; `Total Upload: 72.14 KiB / gzip: 15.44 KiB`; bindings `ROOMS`, `BUDGET`, `ASSETS`; `v1`/`v2` DO migrations and `keep_vars` untouched) → exit `0`
+  - `npx playwright test --workers=1` (full Phase 0–7B local regression suite against local `wrangler dev`: **23/23** tests passed in 3.6m) → exit `0`
+  - `curl -sS https://platform-lounge.mnkathir2004.workers.dev/api/health` (after 90s Cloudflare auto-deploy wait) → exit `0`: `{"ok":true,"phase":"7B","buildId":"phase7b-20261230-01","turnProvider":"cloudflare","turnConfigured":false}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase7b.spec.ts --workers=1` (live deployed Phase 7B suite, `direct-only` policy, zero metered TURN grants used: **2/2** passed in 7.3s) → exit `0`
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (two isolated contexts: `1280×800` desktop + `390×844` mobile, simulated offline via `context.setOffline(true)`) against local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/`).
+  - Physical mobile "Add to Home Screen" & offline reopen check: **not yet run**.
+- Expected outcome and observed result —
+  - Opt-in **"Save deck to this device"** inside the Study Room saves approved pages, normalized strokes, agreed corrections, explanations, status badges, and optional follow-up Q&A strictly to browser `IndexedDB` (`platform-lounge-vault`, version 1) with zero server storage.
+  - On `/` (landing), **Saved study decks** lists locally saved decks with storage usage, opens decks completely offline in `VaultDeckViewer` (flipping pages, zoom/pan, toggling follow-up answers, and exporting valid multi-page `%PDF-` offline via dynamically loaded `@platform-lounge/export`), supports single-deck delete, and **Wipe all local data** cleanly empties IndexedDB (`0` decks remaining).
+  - `/manifest.webmanifest` returns HTTP `200` valid JSON (`name: "Platform Lounge"`, `display: "standalone"`, self-hosted `/icons/*` only); `/sw.js` registers cleanly on HTTPS/localhost, cleans old caches on `activate`, and uses network-first HTML navigation with offline fallback to cached `/index.html`.
+  - Room keyboard shortcuts (`M`, `1`/`2`/`3`, `Ctrl+Z`/`Cmd+Z`, `ArrowLeft`/`ArrowRight`) work cleanly outside inputs, are strictly ignored inside `<input>`/`<textarea>`/`<select>`/`contentEditable`, and are documented inside the **"Having trouble?"** drawer.
+- Privacy and failure-path checks —
+  - Direct IndexedDB inspection in both local and live E2E confirmed zero room codes, zero participant nicknames (`HostVaultSecret`, `GuestVaultSecret`), zero invite secrets/fragments, zero `authorPeerId`, zero `turn:` URIs, and zero raw Blind Pin guesses are ever persisted.
+  - `sw.js` explicitly bypasses `/api/*`, WebSocket upgrades, and `/room/*` & `/pair/*` caching; `public/_headers` preserves `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` while setting `Cache-Control: no-cache` on `/sw.js`, `/manifest.webmanifest`, and `/index.html`.
+  - Unit tests verified deterministic `URL.revokeObjectURL` cleanup on `VaultDeckViewer` unmount; local & live E2E confirmed **0** console/page errors and **0px** horizontal overflow at both `1280×800` desktop and `390×844` mobile.
+- Earlier phase regressions — None. All 21 earlier Playwright E2E tests (Phase 0 through Phase 7A) and all 165 earlier Vitest unit tests pass alongside the new Phase 7B tests (`175/175` unit, `23/23` E2E).
+- Missing evidence or failing test —
+  - **Physical mobile "Add to Home Screen" & offline reopen check to mark Phase 7B `PASS`**:
+    1. Open `https://platform-lounge.mnkathir2004.workers.dev/` on Android Chrome (or iOS Safari), start a Study Room, share a page with ink + agreed correction, and tap **Save deck to this device**.
+    2. Return to `/`, install the PWA via the **"Install app"** bar or browser **Add to Home Screen**, then enable Airplane Mode (offline).
+    3. Launch the installed **Platform Lounge** icon from the home screen, open the saved deck from **Saved study decks**, verify pages/ink/notes render offline, export an offline PDF, and tap **Wipe all local data** to confirm `0` decks remain.
+    4. Record physical device/OS/browser results here to mark Phase 7B `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `10ae552` to return cleanly to `4691845` (Phase 7A).
+  - **Next selectable step**: Physical mobile "Add to Home Screen" & offline reopen check (and remaining Phase 3–7A physical checks). Do **not** start Phase 7C.
+
