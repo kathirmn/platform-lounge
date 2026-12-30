@@ -436,9 +436,33 @@
   }
 }
 
-@media (max-width: 767px) {
-  /* Keep the other person's volume and Mute above the control bar. */
-  .call-stage-single > .participant-tile .participant-tile-footer {
-    padding-bottom: 84px;
+/* Keep the other person's volume and Mute above the control bar at every size. */
+.call-stage-single > .participant-tile .participant-tile-footer {
+  padding-bottom: 84px;
+}
+
+/* The room code sits on the dark status pill, not on a light chip. */
+.call-status-pill .call-pill-btn .room-code {
+  background: transparent;
+  border: none;
+  color: #f8fafc;
+}
+
+/* Three or four people fill the stage in two columns instead of tall strips. */
+@media (min-width: 768px) {
+  .call-group-grid:not(.has-emphasis) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);
+  }
+
+  .call-group-grid .participant-tile {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .call-group-grid .participant-tile-media {
+    flex: 1;
+    min-height: 0;
+    aspect-ratio: auto;
   }
 }

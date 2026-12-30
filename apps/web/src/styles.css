@@ -9,7 +9,7 @@
 }
 :root[data-theme=light] {
  color-scheme:light; --bg:#FAFAFA; --surface:#fff; --surface-subtle:#f4f4f5; --border:#E4E4E7; --hover:#a1a1aa;
- --text:#09090B; --secondary:#27272A; --text-muted:#52525B; --success-text:#16A34A; --error-text:#DC2626;
+ --text:#09090B; --secondary:#27272A; --text-muted:#52525B; --success-text:#15803D; --error-text:#DC2626;
  --shadow:0 2px 8px rgba(0,0,0,.04);
 }
 :root:has([data-mode=hangout]) {
@@ -1712,7 +1712,7 @@ body .theme-control,.theme-icon,.identity,.segments {display:flex;align-items:ce
 .participant-tile .tile-ctrl-btn.active {background:#fafafa;color:#09090b;border-color:transparent}
 .room-studio-card .room-control-dock {position:sticky;bottom:10px;width:fit-content;max-width:100%;margin:12px auto;padding:8px;gap:6px;flex-wrap:wrap;justify-content:center;border-radius:18px;background:var(--surface)}
 .room-control-dock button {animation:fade .18s ease-out;white-space:nowrap}
-.room-control-dock [data-testid=leave-room-button],body .btn-danger {background:var(--error-text);color:#fff;border:0}
+.room-control-dock [data-testid=leave-room-button],body .btn-danger {background:#dc2626;color:#fff;border:0}
 .room-primary-stage .study-canvas-panel {order:-3;animation:enter .22s}
 .room-primary-stage .deck-panel {order:-2}
 .room-primary-stage .stage-tabs {order:-4}
@@ -3086,4 +3086,111 @@ body.room-viewport-locked #root {
   .study-canvas-shell .canvas-toolbar > * {
     flex-shrink: 0;
   }
+}
+
+/* Tile actions stay off the picture until the tile is hovered, tapped or focused. */
+.participant-tile .participant-tile-overlay {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.participant-tile:hover .participant-tile-overlay,
+.participant-tile .participant-tile-overlay:is(.overlay-visible, :focus-within) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* All four faces fit a phone without sideways scrolling. */
+@media (max-width: 767px) {
+  .studio-filmstrip-slot .study-video-grid:not(.has-pinned) .participant-tile {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 130px;
+  }
+
+  .studio-filmstrip-slot .participant-tile-footer input {
+    max-width: 100%;
+    min-width: 0;
+  }
+}
+
+:root[data-theme='dark'] .btn:disabled {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+/* Short landscape phones: the player and the canvas give up height, not their controls. */
+@media (max-height: 460px) and (orientation: landscape) {
+  .shared-studio.mode-hangout .watch-stage {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+
+  .shared-studio.mode-hangout .watch-stage:not(.watch-stage-theater) .watch-viewport {
+    flex: 1 1 0;
+    aspect-ratio: auto;
+    max-height: none;
+    min-height: 0;
+  }
+
+  .shared-studio.mode-hangout .watch-controls-bar {
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px 4px;
+  }
+
+  /* The canvas takes the whole stage; page strip and actions scroll below it. */
+  .study-canvas-shell {
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .study-canvas-shell > .study-canvas-panel {
+    flex: 0 0 100%;
+  }
+
+  .study-canvas-shell > .study-stage-footer {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .study-canvas-shell .study-canvas-panel > .panel-header {
+    display: none;
+  }
+
+  .study-canvas-shell .study-canvas-panel {
+    padding: 4px;
+    gap: 4px;
+  }
+
+  .study-canvas-shell .study-canvas-stage {
+    min-height: 0;
+  }
+}
+
+/* Narrow tablets and landscape phones: header controls stay on one line. */
+@media (min-width: 768px) and (max-width: 900px) {
+  .studio-utility-bar {
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .studio-utility-bar .btn,
+  .studio-utility-bar .mode-segment button {
+    padding: 4px 6px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .studio-utility-bar .utility-count-badge {
+    display: none;
+  }
+}
+
+.studio-dock [data-testid='leave-room-button'],
+.studio-dock [data-testid='leave-room-button']:hover {
+  background: #dc2626;
+  color: #fff;
 }

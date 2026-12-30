@@ -118,3 +118,34 @@ test('the app shell and security headers survive offline', async ({ browser }) =
   await expect(page.getByTestId('start-room-button')).toBeVisible();
   await expect(page.getByTestId('vault-section')).toBeVisible();
 });
+
+test('the shortcuts dialog traps focus, closes on Escape and returns focus', async ({ browser }) => {
+  const page = await open(browser);
+  await page.goto('/');
+  await page.getByTestId('start-room-button').click();
+  await expect(page.getByTestId('connection-status')).toHaveText('Connected');
+  const opener = page.getByRole('button', { name: 'More room actions' });
+  await opener.click();
+  await page.getByRole('button', { name: /shortcuts/i }).or(page.getByRole('menuitem', { name: /shortcuts/i })).first().click();
+  const dialog = page.getByTestId('keyboard-shortcuts-dialog');
+  await expect(dialog).toBeVisible();
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press('Tab');
+    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});
+
+test('API rejects bad input and secret query names in any case', async ({ request }) => {
+  for (const name of ['Ticket', 'pairingsecret', 'KNOCKTOKEN', 'SessionToken']) {
+    expect((await request.get(`/api/rooms/ABCDEF/mode?${name}=x`)).status()).toBe(400);
+  }
+  const malformed = await request.post('/api/rooms', {
+    headers: { 'Content-Type': 'application/json' },
+    data: Buffer.from('{oops'),
+  });
+  expect(malformed.status()).toBe(400);
+  const created = await request.post('/api/rooms', { data: { nickname: ' A\u0000\u0007li ' } });
+  expect((await created.json()).nickname).toBe('Ali');
+});

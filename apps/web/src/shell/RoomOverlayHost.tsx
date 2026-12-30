@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { ServerKnockRequestMessage } from '@platform-lounge/protocol';
 import type { ConnectionState } from '../signaling/client';
 
@@ -35,6 +36,38 @@ export function RoomOverlayHost({
   shortcutsOpen,
   onCloseShortcuts,
 }: RoomOverlayHostProps) {
+  const shortcutsRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef(onCloseShortcuts);
+  closeRef.current = onCloseShortcuts;
+
+  // Modal behaviour: focus moves in, Tab stays in, Escape closes, focus returns.
+  useEffect(() => {
+    const dialog = shortcutsRef.current;
+    if (!shortcutsOpen || !dialog) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const focusable = () =>
+      Array.from(dialog.querySelectorAll<HTMLElement>('button, [href], input, select, textarea'));
+    focusable()[0]?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusable();
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      const next = (at + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+      event.preventDefault();
+      items[next]?.focus();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      opener?.focus?.();
+    };
+  }, [shortcutsOpen]);
+
   return (
     <div className="room-overlay-host" data-testid="room-overlay-host">
       {isHost && pendingHostKnocks.length > 0 && (
@@ -128,6 +161,7 @@ export function RoomOverlayHost({
           aria-modal="true"
           aria-labelledby="shortcuts-dialog-heading"
           data-testid="keyboard-shortcuts-dialog"
+          ref={shortcutsRef}
         >
           <div className="studio-modal-body" style={{ maxWidth: '420px' }}>
             <div className="panel-header">
