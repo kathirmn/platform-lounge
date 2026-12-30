@@ -667,3 +667,13 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Failure paths and limits — Scroll metrics alone did not catch the cut-off dock labels, because the buttons shrink. A page reload still loses unpublished drafts.
 - Missing evidence, real devices — PENDING: everything listed for Phases 8B and 9, including camera, torch, QR pairing, portrait PiP, reduced motion, theater chat and offline PDF on Android Chrome and iPhone Safari. Earlier physical checks remain open.
 - Rollback and next step — Revert `116feff` for the fixes, or `116feff` and `540e9d0` to return to Phase 9. Next: fix the phone defects above, owner visual sign-off, then real-device checks.
+
+### Phase 9B follow-up • Phone layout fixes
+
+- Status — PENDING owner visual sign-off and physical-device checks.
+- Revision — `3b064e6` on `main`. Fixes the four phone layout defects listed above: cut-off dock labels, clipped mode switch, offline vault header and footer, and the PrivateTime self-view covering controls. Also removes a race in the Phase 7A test helper.
+- Commands and exit codes — `lint`, `build`, `typecheck` → `0`; `test` → `0` (211/211); Wrangler dry run → `0`; `npx playwright test --workers=1` → `1` (31/32, the Phase 7A helper race, then fixed).
+- Intermittent failure, older than this change — `phase7a.spec.ts` sometimes never shows `SHARING SCREEN` to the third participant. 2 of 10 runs failed both with and without these layout changes. Cause not yet known.
+- Layout checks — At `390×844` and `360×844`, no header or dock control is clipped or off screen. The vault deck title shortens with an ellipsis by design.
+- Live — Served bundle matched the local build. `/api/health` → phase `9B`, `phase9b-20261230-01`. `phase9.spec.ts` (direct-only): 2 passed of 4 runs. One failure was the check that media stays connected across a StudyLounge/Hangout switch, one a timeout on the landing screen. The same test passed 8/8 locally. Cause of the live failures not yet known.
+- Still open — In the `390×844` StudyLounge screenshots with cameras on and a page shared, the stage tabs and drawing tools are not visible. At `390` the PrivateTime control bar still covers the other participant's Mute button.
