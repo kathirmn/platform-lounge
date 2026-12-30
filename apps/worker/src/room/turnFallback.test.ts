@@ -47,7 +47,7 @@ function world(turnEnv: TurnEnv = PILOT) {
     },
   } as unknown as RoomEnv;
 
-  async function openRoom(roomCode: string, guests: number) {
+  async function openRoom(roomCode: string, guests: number, mode?: string) {
     const { ctx, map, sockets } = state();
     const room = new RoomDurableObject(ctx, env);
     const post = async (path: string, body: object) =>
@@ -64,10 +64,12 @@ function world(turnEnv: TurnEnv = PILOT) {
       return { id, socket, send, ask: (targetPeerId: string, reason = 'ice_failed', requestId = crypto.randomUUID()) =>
         send({ type: 'turn-fallback-request', targetPeerId, reason, requestId }) };
     };
-    const host = await post('create', { roomCode, nickname: 'Host' });
+    const host = await post('create', { roomCode, nickname: 'Host', mode });
+    expect(host.mode).toBe(mode ?? 'study');
     const people = [await auth(host.wsTicket!, host.peerId!)];
     for (let i = 0; i < guests; i++) {
       const guest = await post('session', { inviteSecret: host.inviteSecret, nickname: 'G' + i });
+      expect(guest.mode).toBe(mode ?? 'study');
       people.push(await auth(guest.wsTicket!, guest.peerId!));
     }
     const pairPhone = async () => {
@@ -261,4 +263,29 @@ describe('per-pair TURN fallback', () => {
     expect(((await budget.status()) as BudgetStatus).grants).toBe(1);
     fetchSpy.mockRestore();
   });
+});
+
+it('guards host mode changes, excludes social frames and serializes the stage', async () => {
+  const { people, pairPhone } = await world().openRoom('ROOM01', 1);
+  const host = people[0]!;
+  const guest = people[1]!;
+  const phone = await pairPhone();
+  const change = { type: 'room-mode-set', mode: 'hangout' };
+  for (const user of [phone, guest]) {
+    await user.send(change);
+    expect(user.socket.sent.at(-1)).toMatchObject({ type: 'error', code: 'host_only' });
+  }
+  await host.send(change);
+  expect(phone.socket.closed).toBe(true);
+  expect(guest.socket.sent.at(-1)).toMatchObject({ type: 'presence', mode: 'hangout' });
+  for (const user of [guest, host]) await user.send({ type: 'stage-set', active: true });
+  expect(host.socket.sent.at(-1)).toMatchObject({ presenter: guest.id });
+  await host.send({ ...change, mode: 'study' });
+  expect(guest.socket.sent.at(-1)).toMatchObject({ mode: 'study', presenter: null });
+  for (const type of ['hangout-chat', 'hangout-reaction']) {
+    await host.send({ type, text: 'private' });
+    expect(host.socket.sent.at(-1)).toMatchObject({ type: 'error' });
+  }
+  const lounge = await world().openRoom('ROOM02', 1, 'hangout');
+  expect(lounge.people[0]!.socket.sent.at(-1)).toMatchObject({ mode: 'hangout' });
 });

@@ -84,8 +84,10 @@ export default {
 
       if (url.pathname === '/api/rooms' && request.method === 'POST') {
         let nickname: unknown;
+        let mode: unknown;
         try {
-          const parsed = (await request.json()) as { nickname?: unknown };
+          const parsed = (await request.json()) as { nickname?: unknown; mode?: unknown };
+          mode = parsed?.mode;
           nickname = parsed?.nickname;
         } catch {
           nickname = undefined;
@@ -98,7 +100,7 @@ export default {
           const response = await stub.fetch('https://room.internal/internal/create', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ roomCode, nickname }),
+            body: JSON.stringify({ roomCode, nickname, mode }),
           });
           if (response.status !== 409) {
             return withPrivacyHeaders(response);
@@ -107,6 +109,11 @@ export default {
         return apiError('room_allocation_failed', 503);
       }
 
+      const preview = /^[/]api[/]rooms[/]([A-Za-z0-9]{4,16})[/]mode$/.exec(url.pathname);
+      if (preview && request.method === 'GET') {
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(preview[1]!.toUpperCase()));
+        return withPrivacyHeaders(await stub.fetch('https://room.internal/internal/mode'));
+      }
       const sessionMatch = API_ROOM_SESSION_RE.exec(url.pathname);
       if (sessionMatch && request.method === 'POST') {
         const roomCode = (sessionMatch[1] ?? '').toUpperCase();

@@ -37,6 +37,7 @@ import {
 } from './crypto.js';
 
 export interface RoomMeta {
+  readonly mode?: 'study' | 'hangout';
   readonly roomCode: string;
   readonly inviteHash: string;
   readonly hostId: string;
@@ -110,6 +111,7 @@ export type SocketAttachment =
   | {
       readonly authenticated: true;
       readonly peerId: string;
+      readonly presenting?: boolean;
       readonly role: PeerRole;
       readonly nickname: string;
       readonly roomCode: string;
@@ -295,7 +297,8 @@ export class RoomDurableObject {
     );
   }
 
-  private broadcastPresence(roomCode: string): void {
+  private async broadcastPresence(roomCode: string) {
+    const mode = (await this.ctx.storage.get<RoomMeta>(META_KEY))?.mode ?? 'study';
     // Only students appear in room presence — companions are private to their owner.
     const students = this.getStudentSockets();
     const peers: PeerInfo[] = students
@@ -315,6 +318,8 @@ export class RoomDurableObject {
     const frame: ServerSignalingMessage = {
       v: PROTOCOL_VERSION,
       type: 'presence',
+      mode,
+      presenter: students.find((p) => p.attachment.presenting)?.attachment.peerId ?? null,
       roomCode,
       peers,
     };
@@ -466,6 +471,10 @@ export class RoomDurableObject {
       return this.handleCreate(request, now);
     }
 
+    if (request.method === 'GET' && url.pathname === '/internal/mode') {
+      const meta = await this.ctx.storage.get<RoomMeta>(META_KEY);
+      return jsonResponse({ mode: meta && meta.expiresAt > now ? meta.mode ?? 'study' : null }, 200);
+    }
     if (request.method === 'POST' && url.pathname === '/internal/session') {
       return this.handleExchangeSession(request, now);
     }
@@ -490,9 +499,9 @@ export class RoomDurableObject {
   }
 
   private async handleCreate(request: Request, now: number): Promise<Response> {
-    let body: { roomCode?: unknown; nickname?: unknown };
+    let body: { roomCode?: unknown; nickname?: unknown; mode?: unknown };
     try {
-      body = (await request.json()) as { roomCode?: unknown; nickname?: unknown };
+      body = (await request.json()) as { roomCode?: unknown; nickname?: unknown; mode?: unknown };
     } catch {
       return jsonResponse({ error: 'invalid_json' }, 400);
     }
@@ -513,7 +522,11 @@ export class RoomDurableObject {
     const hostId = generatePeerId();
     const expiresAt = now + ROOM_TTL_MS;
 
+    if (body.mode !== undefined && body.mode !== 'study' && body.mode !== 'hangout') {
+      return jsonResponse({ error: 'invalid_mode' }, 400);
+    }
     const meta: RoomMeta = {
+      mode: body.mode ?? 'study',
       roomCode,
       inviteHash,
       hostId,
@@ -533,6 +546,7 @@ export class RoomDurableObject {
     });
 
     const response: CreateRoomResponse = {
+      mode: meta.mode ?? 'study',
       roomCode,
       inviteSecret,
       expiresAt,
@@ -585,6 +599,7 @@ export class RoomDurableObject {
     });
 
     const response: ExchangeSessionResponse = {
+      mode: meta.mode ?? 'study',
       roomCode: meta.roomCode,
       expiresAt: meta.expiresAt,
       peerId,
@@ -644,6 +659,7 @@ export class RoomDurableObject {
     });
 
     const response: ReconnectSessionResponse = {
+      mode: meta.mode ?? 'study',
       roomCode: record.roomCode,
       expiresAt: meta.expiresAt,
       peerId: record.peerId,
@@ -657,6 +673,7 @@ export class RoomDurableObject {
 
   private async handleCompanionPair(request: Request, now: number): Promise<Response> {
     const meta = await this.expireRoomIfNeeded(now);
+    if (meta?.mode === 'hangout') return jsonResponse({ error: 'study_only' }, 403);
     if (!meta) {
       return jsonResponse({ error: 'room_not_found_or_expired' }, 404);
     }
@@ -725,6 +742,7 @@ export class RoomDurableObject {
 
   private async handleCompanionRedeem(request: Request, now: number): Promise<Response> {
     const meta = await this.expireRoomIfNeeded(now);
+    if (meta?.mode === 'hangout') return jsonResponse({ error: 'study_only' }, 403);
     if (!meta) {
       return jsonResponse({ error: 'room_not_found_or_expired' }, 404);
     }
@@ -926,6 +944,10 @@ export class RoomDurableObject {
         return;
       }
 
+      if (record.role === 'companion' && meta.mode === 'hangout') {
+        sendError(ws, 'invalid_ticket', 'Phone pairing requires Study Mode.');
+        return;
+      }
       if (record.role === 'companion') {
         const compState = await this.getCompanionState();
         if (
@@ -1051,7 +1073,7 @@ export class RoomDurableObject {
         expiresAt: meta.expiresAt,
       });
 
-      this.broadcastPresence(record.roomCode);
+      await this.broadcastPresence(record.roomCode);
       return;
     }
 
@@ -1067,6 +1089,33 @@ export class RoomDurableObject {
         return;
       }
 
+      case 'room-mode-set': {
+        if (attachment.role !== 'host') {
+          sendError(ws, 'host_only', 'Only the host can change room mode.');
+          return;
+        }
+        if ((meta.mode ?? 'study') === msg.mode) return;
+        const pair = (await this.getCompanionState()).active;
+        if (pair) await this.revokeActiveCompanion(meta.roomCode, pair.pairGen, 'mode_changed');
+        for (const peer of this.getStudentSockets()) {
+          if (peer.attachment.presenting) peer.ws.serializeAttachment({ ...peer.attachment, presenting: false });
+        }
+        await this.ctx.storage.put(META_KEY, { ...meta, mode: msg.mode });
+        await this.broadcastPresence(meta.roomCode);
+        return;
+      }
+      case 'stage-set': {
+        if (attachment.role === 'companion' || meta.mode !== 'hangout') {
+          sendError(ws, 'invalid_field', 'Screen sharing requires Hangout.');
+          return;
+        }
+        // Only a transient socket flag. Disconnecting releases the slot automatically.
+        if (!msg.active || !this.getStudentSockets().some((p) => p.attachment.presenting)) {
+          ws.serializeAttachment({ ...attachment, presenting: msg.active });
+        }
+        await this.broadcastPresence(meta.roomCode);
+        return;
+      }
       case 'relay-policy': {
         if (attachment.role !== 'host') {
           sendError(ws, 'host_only', 'Only the host can change relay policy.');
@@ -1173,7 +1222,7 @@ export class RoomDurableObject {
         }
 
         this.broadcastPeerLeft(roomCode, peerId, ws);
-        this.broadcastPresence(roomCode);
+        await this.broadcastPresence(roomCode);
         await this.cleanupIfEmpty(true);
         return;
       }
@@ -1467,7 +1516,7 @@ export class RoomDurableObject {
     }
 
     this.broadcastPeerLeft(attachment.roomCode, attachment.peerId, ws);
-    this.broadcastPresence(attachment.roomCode);
+    await this.broadcastPresence(attachment.roomCode);
     await this.cleanupIfEmpty(false);
   }
 

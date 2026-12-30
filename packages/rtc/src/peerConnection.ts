@@ -1,3 +1,4 @@
+import { HangoutLink } from './hangout.js';
 import { monitorLink } from './monitor.js';
 import type { LinkSample } from './lanTurbo.js';
 import type { LiveDeskLink, LiveDeskQuality } from './liveDesk.js';
@@ -150,6 +151,7 @@ export class StudyPeerConnection implements LiveDeskLink {
 
   private readonly pc: RTCPeerConnection;
   private readonly callbacks: StudyPeerConnectionCallbacks;
+  public readonly hangout: HangoutLink;
   private audioSender: RTCRtpSender | null = null;
   private readonly pendingIce: IceCandidatePayload[] = [];
 
@@ -184,6 +186,7 @@ export class StudyPeerConnection implements LiveDeskLink {
     const factory =
       options.peerConnectionFactory ?? ((cfg: RTCConfiguration) => new RTCPeerConnection(cfg));
     this.pc = factory(config);
+    this.hangout = new HangoutLink(this.pc);
 
     // Prepare audio transceiver with NO track so getUserMedia is never called on room entry.
     if (!this.isPolite && typeof this.pc.addTransceiver === 'function') {
@@ -206,6 +209,7 @@ export class StudyPeerConnection implements LiveDeskLink {
     this.bindPeerEvents();
     if (options.callbacks.onSample) {
       this.stopMonitor = monitorLink(this.pc, (sample) => {
+        this.hangout.sample(sample);
         this.recovery.setRelayed(sample.route === 'relayed');
         options.callbacks.onSample?.(sample);
       });
@@ -235,6 +239,10 @@ export class StudyPeerConnection implements LiveDeskLink {
 
   public get isPolite(): boolean {
     return this.role === 'polite';
+  }
+
+  public enableHangout() {
+    if (!this.closed) this.hangout.enable(!this.isPolite, preferCompactVideoCodecs);
   }
 
   public diagnosticStates() {
@@ -407,6 +415,7 @@ export class StudyPeerConnection implements LiveDeskLink {
         await this.pc.setRemoteDescription({ type: 'offer', sdp });
       }
 
+      this.hangout.bindAnswer();
       // The answering browser creates a receiver for the offered audio m-line.
       // Reuse its sender instead of creating a second, unnegotiated transceiver.
       const audio = this.pc.getTransceivers?.().find((t) => t.receiver.track.kind === 'audio');
@@ -474,6 +483,7 @@ export class StudyPeerConnection implements LiveDeskLink {
       return;
     }
     this.closed = true;
+    this.hangout.close();
     this.recovery.close();
     this.stopMonitor?.();
     for (const ch of [this.dataChannel, this.inkChannel, this.pointerChannel]) {
@@ -520,6 +530,7 @@ export class StudyPeerConnection implements LiveDeskLink {
       if (this.closed) {
         return;
       }
+      if (this.hangout.receive(event)) return;
       const stream = new MediaStream([event.track]);
       if (event.track.kind === 'video') {
         this.callbacks.onRemoteLiveDesk?.(this.remotePeerId, stream);

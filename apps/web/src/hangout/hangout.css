@@ -1,0 +1,16 @@
+.lounge { margin-block: 1rem; overflow-wrap: anywhere; }
+.lounge select, .lounge input { min-width: 0; max-width: 100%; padding: .65rem; border-radius: .6rem; }
+.lounge input { flex: 1; }
+.squad { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .65rem; margin: 1rem 0; }
+.squad.rail { grid-template-columns: repeat(auto-fit,minmax(min(130px,45%),1fr)); }
+.squad article, .featured { background: #132236; color: white; border-radius: 1rem; overflow: hidden; text-align: center; }
+.squad b, .squad video { display: grid; place-items: center; width: 100%; aspect-ratio: 16/10; object-fit: cover; font-size: 1.6rem; background: linear-gradient(125deg,#234568,#226261); }
+.squad footer { padding: .45rem; font-size: .8rem; }
+.squad .muted-text { color: #d0e6ef; }
+.featured { margin-top: .75rem; color: #78ffde; padding: .65rem; }
+.featured video:not([hidden]) { display: block; width: 100%; max-height: 60vh; }
+.lounge [role=log] { max-height: 12rem; overflow-y: auto; margin-block: .6rem; white-space: pre-wrap; }
+.lounge .action-row button:not(.btn) { cursor:pointer; font-size: 1.25rem; border: none; padding:.35rem; border-radius: 50%; }
+.floaters { position: fixed; bottom: 20%; right: 12%; pointer-events:none; z-index: 10; }
+.floaters span { display:inline-block; animation: rise 2.2s ease-out forwards; font-size: 2rem; }
+@keyframes rise { to { opacity: 0; transform: translateY(-25vh); } }

@@ -1616,6 +1616,7 @@ export function useStudyRoomRtc({
     overallRtcState,
     peerStates,
     releaseSession,
+    links: connectionsRef.current,
     diagnosticPeers: () => Array.from(connectionsRef.current, ([id, pc]) => ({
       ...pc.diagnosticStates(), routeClass: routes[id] ?? 'unverified',
     })),

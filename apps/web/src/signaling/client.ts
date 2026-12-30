@@ -33,7 +33,7 @@ export interface SignalingCallbacks {
     ownerPeerId?: string;
     pairGen?: number;
   }): void;
-  onPresence(peers: readonly PeerInfo[]): void;
+  onPresence(peers: readonly PeerInfo[], mode: 'study' | 'hangout', presenter: string | null): void;
   onWakeAck(info: { doInstanceId: string; rosterCount: number }): void;
   onSignal?(message: Extract<ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>): void;
   onCompanionPaired?(info: {
@@ -71,11 +71,11 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   return data as T;
 }
 
-export async function createRoom(nickname: string): Promise<CreateRoomResponse> {
+export async function createRoom(nickname: string, mode: 'study' | 'hangout' = 'study'): Promise<CreateRoomResponse> {
   const response = await fetch('/api/rooms', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nickname }),
+    body: JSON.stringify({ nickname, mode }),
   });
   return parseJsonOrThrow<CreateRoomResponse>(response);
 }
@@ -217,7 +217,7 @@ export class SignalingClient {
           });
           break;
         case 'presence':
-          this.callbacks.onPresence(msg.peers);
+          this.callbacks.onPresence(msg.peers, msg.mode === 'hangout' ? 'hangout' : 'study', msg.presenter ?? null);
           break;
         case 'wake-ack':
           this.callbacks.onWakeAck({
@@ -333,6 +333,13 @@ export class SignalingClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+  }
+
+  public setRoomState(change: { type: 'room-mode-set'; mode: 'study' | 'hangout' } |
+    { type: 'stage-set'; active: boolean }): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify({ v: 1, roomCode: this.roomCode, ...change }));
+    return true;
   }
 
   public setRelayPolicy(policy: 'auto' | 'direct-only') {

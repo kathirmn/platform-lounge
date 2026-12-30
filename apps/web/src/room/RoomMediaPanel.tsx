@@ -82,6 +82,7 @@ function RemoteAudioElement({
 }
 
 interface RoomMediaPanelProps {
+  voiceOnly?: boolean;
   readonly activePeerId: string;
   readonly isHost: boolean;
   readonly peers: readonly PeerInfo[];
@@ -135,6 +136,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function RoomMediaPanel({
+  voiceOnly,
   activePeerId,
   isHost,
   peers,
@@ -354,7 +356,7 @@ export function RoomMediaPanel({
         </div>
 
         <p className="panel-note">
-          Camera stays off and microphone starts muted. Audio is requested only when you click
+          Camera starts off and microphone starts muted. Microphone access is requested only when you click
           Unmute (mono Opus 24–40 kbps).
         </p>
 
@@ -407,6 +409,7 @@ export function RoomMediaPanel({
         ))}
       </section>
 
+      {!voiceOnly && <>
       {singlePhoneOpen && (
         <SinglePhoneCaptureModal
           onCaptured={(draft) => {
@@ -681,6 +684,7 @@ export function RoomMediaPanel({
           </div>
         )}
       </section>
+      </>}
     </>
   );
 }

@@ -1,3 +1,5 @@
+import { HangoutWorkspace } from './hangout/HangoutWorkspace';
+import type { RoomMode } from '@platform-lounge/protocol';
 import { flushSync } from 'react-dom';
 import { pilotReport } from './room/pilot';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -130,6 +132,12 @@ export function App({ userAgentOverride }: AppProps) {
 
   const [activeSession, setActiveSession] = useState<ActiveRoomSession | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
+  const [mode, setMode] = useState<RoomMode>('study');
+  const [previewMode, setPreviewMode] = useState<RoomMode>();
+  const [presenter, setPresenter] = useState<string | null>(null);
+  const [faceVideoActive, setFaceVideoActive] = useState(false);
+  const claim = useCallback((active: boolean) =>
+    clientRef.current?.setRoomState({ type: 'stage-set', active }) ?? false, []);
   const [peers, setPeers] = useState<readonly PeerInfo[]>([]);
   const [doInstanceId, setDoInstanceId] = useState<string | null>(null);
   const [lastWakeInfo, setLastWakeInfo] = useState<{
@@ -213,6 +221,17 @@ export function App({ userAgentOverride }: AppProps) {
     return parseInviteUrl(locationState.href, locationState.origin);
   }, [isRoomPath, locationState.href, locationState.origin]);
 
+  useEffect(() => {
+    setPreviewMode(undefined);
+    if (!parsedInvite?.ok) return;
+    const abort = new AbortController();
+    void fetch(`/api/rooms/${parsedInvite.roomCode}/mode`, { signal: abort.signal })
+      .then(r => r.json()).then(({ mode }) => {
+        if (!abort.signal.aborted && (mode === 'study' || mode === 'hangout')) setPreviewMode(mode);
+      }).catch(() => undefined);
+    return () => abort.abort();
+  }, [parsedInvite]);
+
   const navigateTo = useCallback(
     (nextUrl: string) => {
       window.history.pushState(null, '', nextUrl);
@@ -267,7 +286,10 @@ export function App({ userAgentOverride }: AppProps) {
             setSignalingError(null);
           },
           onPolicy: setPolicy,
-          onPresence: (nextPeers) => {
+          onPresence: (nextPeers, nextMode, stage) => {
+            if (nextMode === 'hangout') stopLiveDesk();
+            setMode(nextMode);
+            setPresenter(stage);
             setPeers(nextPeers);
           },
           onWakeAck: (info) => {
@@ -383,7 +405,7 @@ export function App({ userAgentOverride }: AppProps) {
       clientRef.current = client;
       client.connect(params.wsTicket);
     },
-    [closeCompanionLink, handleTurnMessage]
+    [closeCompanionLink, handleTurnMessage, stopLiveDesk]
   );
 
   const handleRevokeCompanion = useCallback(
@@ -395,12 +417,13 @@ export function App({ userAgentOverride }: AppProps) {
     [closeCompanionLink]
   );
 
-  const handleStartStudyRoom = useCallback(async () => {
+  const handleStartStudyRoom = useCallback(async (mode: RoomMode = 'study') => {
     setBusyAction('create');
     setActionError(null);
     setCopyStatus('idle');
     try {
-      const created = await createRoom(hostNickname.trim() || 'Host');
+      const created = await createRoom(hostNickname.trim() || 'Host', mode);
+      setMode(created.mode ?? 'study');
       const inviteUrl = `${window.location.origin}/room/${created.roomCode}#${created.inviteSecret}`;
 
       // Keep host URL clean without exposing the invite secret in history.
@@ -444,6 +467,7 @@ export function App({ userAgentOverride }: AppProps) {
         trimmedName
       );
 
+      setMode(session.mode ?? 'study');
       // Immediately scrub the invite secret from browser history once exchanged.
       scrubInviteFragment();
       syncLocation();
@@ -477,6 +501,8 @@ export function App({ userAgentOverride }: AppProps) {
     setDrafts(EMPTY_DRAFTS);
     clientRef.current?.leave();
     clientRef.current = null;
+    setMode('study');
+    setPresenter(null);
     setActiveSession(null);
     setPeers([]);
     setDoInstanceId(null);
@@ -504,6 +530,7 @@ export function App({ userAgentOverride }: AppProps) {
     });
     const health = await fetch('/api/health').then((res) => res.json()).catch(() => ({}));
     const copied = await copyTextWithFallback(pilotReport({
+      roomMode: mode, faceVideoActive, screenShareActive: !!presenter,
       health, userAgent, relayPolicy: policy, roomPeerCount: peers.length,
       companionPaired: !!activeCompanion, deckPageCount: rtc.deck.length,
       liveDeskActive: !!(rtc.liveDesk || rtc.remoteLiveDesk), peers: peersInfo,
@@ -548,7 +575,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 6D Study pilot</span>
+          <span className="phase-pill">Phase 7A</span>
         </div>
       </header>
 
@@ -585,7 +612,7 @@ export function App({ userAgentOverride }: AppProps) {
           >
             <div className="room-header">
               <div>
-                <p className="eyebrow">Live study room</p>
+                <p className="eyebrow">{mode === 'study' ? 'Live study room' : 'Live hangout lounge'}</p>
                 <h1 id="live-room-heading" className="hero-title">
                   Room{' '}
                   <span className="room-code" data-testid="live-room-code">
@@ -610,6 +637,15 @@ export function App({ userAgentOverride }: AppProps) {
             </div>
 
             <div className="action-row">
+              {activeSession.role === 'host' ? (
+                <button className="btn btn-secondary" disabled={connectionState !== 'connected'}
+                  onClick={() => clientRef.current?.setRoomState({
+                    type: 'room-mode-set', mode: mode === 'study' ? 'hangout' : 'study',
+                  })}>Switch to {mode === 'study' ? 'Hangout' : 'Study Mode'}</button>
+              ) : null}
+              <span data-testid="room-mode" className="badge badge-neutral">
+                {mode === 'study' ? 'Study Room' : 'Hangout Lounge'}
+              </span>
               {activeSession.role === 'host' ? (
                 <label>Relay policy{' '}
                   <select data-testid="relay-policy" value={policy} disabled={connectionState !== 'connected'}
@@ -650,8 +686,8 @@ export function App({ userAgentOverride }: AppProps) {
 
             <p className="lead-text">
               Signed in as <strong>{activeSession.nickname}</strong> (
-              {activeSession.role === 'host' ? 'Host' : 'Participant'}). Camera is off and
-              microphone starts muted.
+              {activeSession.role === 'host' ? 'Host' : 'Participant'}). You joined with your camera off and
+              microphone muted.
             </p>
 
             {activeSession.inviteUrl && (
@@ -671,8 +707,7 @@ export function App({ userAgentOverride }: AppProps) {
 
             {copyStatus === 'copied' && (
               <p className="feedback feedback-success" role="status" data-testid="copy-feedback">
-                Invite link copied (including the secret fragment). Share it with up to 3 study
-                partners.
+                Invite link copied (including the secret fragment). Share it with up to 3 friends.
               </p>
             )}
 
@@ -683,7 +718,11 @@ export function App({ userAgentOverride }: AppProps) {
               </div>
             )}
 
-            <RoomMediaPanel
+            {mode === 'hangout' && <HangoutWorkspace
+              me={activeSession.peerId} peers={peers} links={rtc.links} states={rtc.peerStates}
+              routes={rtc.routes} muted={rtc.isMuted} presenter={presenter} claim={claim}
+              connected={connectionState === 'connected'} onFace={setFaceVideoActive} />}
+            <RoomMediaPanel voiceOnly={mode === 'hangout'}
               activePeerId={activeSession.peerId}
               isHost={activeSession.role === 'host'}
               peers={peers}
@@ -731,6 +770,7 @@ export function App({ userAgentOverride }: AppProps) {
               onUpdatePageSummary={rtc.updatePageSummary}
             />
 
+            {mode === 'study' && <>
             <LiveDeskPanel
               live={rtc.liveDesk}
               notice={rtc.liveNotice}
@@ -760,6 +800,7 @@ export function App({ userAgentOverride }: AppProps) {
               onRelayCompanionPointer={rtc.relayCompanionPointer}
             />
 
+            </>}
             <section className="roster-box" aria-labelledby="roster-heading">
               <div className="roster-header">
                 <h2 id="roster-heading" className="section-title">
@@ -909,6 +950,10 @@ export function App({ userAgentOverride }: AppProps) {
               >
                 {busyAction === 'create' ? 'Starting room…' : 'Start study room'}
               </button>
+              <button className="btn btn-secondary" disabled={!!busyAction}
+                onClick={() => void handleStartStudyRoom('hangout')} data-testid="start-hangout-button">
+                Start hangout lounge
+              </button>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -943,6 +988,9 @@ export function App({ userAgentOverride }: AppProps) {
             <div className="room-header">
               <div>
                 <p className="eyebrow">Guest invite</p>
+                {previewMode && <span className="badge badge-neutral" data-testid="invite-mode">
+                  {previewMode === 'study' ? 'Study Room' : 'Hangout Lounge'}
+                </span>}
                 <h1 id="invite-heading" className="hero-title">
                   Room{' '}
                   <span className="room-code" data-testid="room-code">
@@ -964,12 +1012,12 @@ export function App({ userAgentOverride }: AppProps) {
               </h2>
               <ul className="privacy-list">
                 <li>
-                  <strong>Direct connection visibility:</strong> Study calls connect directly
+                  <strong>Direct connection visibility:</strong> Calls connect directly
                   between devices when possible, which exposes your network IP address to other
                   participants (or a relay server when direct routes are unavailable).
                 </li>
                 <li>
-                  <strong>No server storage:</strong> Voice calls, live pointers, and shared study
+                  <strong>No server storage:</strong> Voice, video, chat, reactions, shared screens and study
                   pages are never stored or recorded on our servers.
                 </li>
                 <li>

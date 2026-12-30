@@ -102,7 +102,11 @@ interface RelayPolicyMessage {
   readonly policy: 'auto' | 'direct-only';
 }
 
+export type RoomMode = 'study' | 'hangout';
+
 export type ClientSignalingMessage =
+  | { v: 1; type: 'room-mode-set'; roomCode: string; mode: RoomMode }
+  | { v: 1; type: 'stage-set'; roomCode: string; active: boolean }
   | RelayPolicyMessage
   | ClientTurnFallbackRequestMessage
   | ClientAuthMessage
@@ -150,6 +154,8 @@ export interface ServerAuthenticatedMessage {
 }
 
 export interface ServerPresenceMessage {
+  readonly presenter?: string | null;
+  readonly mode?: RoomMode;
   readonly v: typeof PROTOCOL_VERSION;
   readonly type: 'presence';
   readonly roomCode: string;
@@ -278,6 +284,7 @@ export type ServerSignalingMessage =
   | ServerErrorMessage;
 
 export interface CreateRoomResponse {
+  readonly mode?: RoomMode;
   readonly roomCode: string;
   readonly inviteSecret: string;
   readonly expiresAt: number;
@@ -289,6 +296,7 @@ export interface CreateRoomResponse {
 }
 
 export interface ExchangeSessionResponse {
+  readonly mode?: RoomMode;
   readonly roomCode: string;
   readonly expiresAt: number;
   readonly peerId: string;
@@ -299,6 +307,7 @@ export interface ExchangeSessionResponse {
 }
 
 export interface ReconnectSessionResponse {
+  readonly mode?: RoomMode;
   readonly roomCode: string;
   readonly expiresAt: number;
   readonly peerId: string;
@@ -336,6 +345,8 @@ const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> 
   answer: new Set(['v', 'type', 'roomCode', 'to', 'sdp']),
   ice: new Set(['v', 'type', 'roomCode', 'to', 'candidate']),
   leave: new Set(['v', 'type', 'roomCode']),
+  'room-mode-set': new Set(['v','type','roomCode','mode']),
+  'stage-set': new Set(['v','type','roomCode','active']),
   'relay-policy': new Set(['v', 'type', 'roomCode', 'policy']),
   'wake-probe': new Set(['v', 'type', 'roomCode']),
   'companion-ready': new Set(['v', 'type', 'roomCode', 'pairGen']),
@@ -456,6 +467,8 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
     parsed.type !== 'answer' &&
     parsed.type !== 'ice' &&
     parsed.type !== 'leave' &&
+    parsed.type !== 'room-mode-set' &&
+    parsed.type !== 'stage-set' &&
     parsed.type !== 'relay-policy' &&
     parsed.type !== 'wake-probe' &&
     parsed.type !== 'companion-ready' &&
@@ -527,6 +540,16 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
         },
       };
 
+    case 'room-mode-set':
+      if (parsed.mode !== 'study' && parsed.mode !== 'hangout') {
+        return { ok: false, code: 'invalid_field', message: 'Unknown room mode.' };
+      }
+      return { ok: true, message: { v: 1, type: 'room-mode-set', roomCode, mode: parsed.mode } };
+    case 'stage-set':
+      if (typeof parsed.active !== 'boolean') {
+        return { ok: false, code: 'invalid_field', message: 'Invalid stage request.' };
+      }
+      return { ok: true, message: { v: 1, type: 'stage-set', roomCode, active: parsed.active } };
     case 'relay-policy':
       if (parsed.policy !== 'auto' && parsed.policy !== 'direct-only') {
         return { ok: false, code: 'invalid_field', message: 'Unknown relay policy.' };

@@ -94,3 +94,6 @@ export {
   type ParsedPairingUrl,
   type ZoomRange,
 } from './companion.js';
+
+export type { RoomMode } from './signaling.js';
+export * from './hangout.js';

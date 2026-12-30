@@ -1,4 +1,7 @@
 interface PilotInput {
+  roomMode?: string;
+  faceVideoActive?: boolean;
+  screenShareActive?: boolean;
   health: { phase?: string; buildId?: string; turnProvider?: string };
   relayPolicy: string;
   roomPeerCount: number;
@@ -15,8 +18,11 @@ const pick = (value: unknown, options: string) =>
 export function pilotReport(input: PilotInput) {
   const { health, userAgent: ua } = input;
   return JSON.stringify({
-    phase: pick(health.phase, '6D'),
-    buildId: pick(health.buildId, 'phase6d-20261230-01'),
+    roomMode: pick(input.roomMode ?? 'study', 'study hangout'),
+    faceVideoActive: !!input.faceVideoActive,
+    screenShareActive: !!input.screenShareActive,
+    phase: pick(health.phase, '7A'),
+    buildId: pick(health.buildId, 'phase7a-20261230-01'),
     turnProvider: pick(health.turnProvider, 'cloudflare turnix metered mock unavailable'),
     relayPolicy: pick(input.relayPolicy, 'direct-only auto'),
     roomPeerCount: Number(input.roomPeerCount),
