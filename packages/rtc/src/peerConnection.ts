@@ -1,5 +1,6 @@
 import { monitorLink } from './monitor.js';
 import type { LinkSample } from './lanTurbo.js';
+import type { LiveDeskLink, LiveDeskQuality } from './liveDesk.js';
 import { INK_CHANNEL_LABEL, POINTER_CHANNEL_LABEL } from '@platform-lounge/ink';
 import type { IceCandidatePayload, TurnFallbackReason } from '@platform-lounge/protocol';
 import { TurnRecovery, type RelayCredentials, type RelayNotice } from './turnRecovery.js';
@@ -64,6 +65,25 @@ export function preferMonoOpusSdp(sdp: string): string {
   );
 }
 
+/** Offers only VP8 and baseline H.264. A full codec list can exceed the signaling SDP limit. */
+function preferCompactVideoCodecs(transceiver: RTCRtpTransceiver): void {
+  if (typeof RTCRtpSender === 'undefined' || typeof transceiver.setCodecPreferences !== 'function') {
+    return;
+  }
+  const codecs = RTCRtpSender.getCapabilities?.('video')?.codecs ?? [];
+  const h264 = codecs.find(
+    (c) => c.mimeType === 'video/H264' && /packetization-mode=1/.test(c.sdpFmtpLine ?? '') &&
+      /profile-level-id=42e0/i.test(c.sdpFmtpLine ?? '')
+  );
+  const compact = codecs.filter((c) => c === h264 || c.mimeType === 'video/VP8' || c.mimeType === 'video/rtx');
+  if (!compact.some((c) => c.mimeType !== 'video/rtx')) return;
+  try {
+    transceiver.setCodecPreferences(compact);
+  } catch {
+    // Keep the browser's own list.
+  }
+}
+
 /**
  * Configures RTCRtpSender audio bitrate to target mono Opus 24–40 kbps where supported.
  */
@@ -79,6 +99,9 @@ export async function configureAudioSenderParameters(sender: RTCRtpSender): Prom
     const primary = params.encodings[0];
     if (primary) {
       primary.maxBitrate = OPUS_TARGET_BITRATE_BPS;
+      // Voice always goes ahead of live desk video.
+      primary.priority = 'high';
+      primary.networkPriority = 'high';
     }
     await sender.setParameters(params);
   } catch {
@@ -95,6 +118,7 @@ export interface StudyPeerConnectionCallbacks {
   onSignalIce(remotePeerId: string, candidate: IceCandidatePayload): void;
   onStateChange(remotePeerId: string, state: PeerConnectionState): void;
   onRemoteAudioStream(remotePeerId: string, stream: MediaStream): void;
+  onRemoteLiveDesk?(remotePeerId: string, stream: MediaStream): void;
   onDataChannel(remotePeerId: string, channel: RTCDataChannel): void;
   onInkChannel?(remotePeerId: string, channel: RTCDataChannel): void;
   onPointerChannel?(remotePeerId: string, channel: RTCDataChannel): void;
@@ -119,7 +143,7 @@ export interface StudyPeerConnectionOptions {
  * - Unreliable unordered DataChannel (`study-pointer`) for ephemeral fading pointers
  * - Audio transceiver with mute state persisted across reconnects (never auto-unmutes)
  */
-export class StudyPeerConnection {
+export class StudyPeerConnection implements LiveDeskLink {
   public readonly localPeerId: string;
   public readonly remotePeerId: string;
   public readonly role: NegotiationRole;
@@ -132,6 +156,7 @@ export class StudyPeerConnection {
   private dataChannel: RTCDataChannel | null = null;
   private inkChannel: RTCDataChannel | null = null;
   private pointerChannel: RTCDataChannel | null = null;
+  private liveDesk: RTCRtpTransceiver | null = null;
   private localAudioTrack: MediaStreamTrack | null = null;
   private muted: boolean;
   private state: PeerConnectionState = 'idle';
@@ -289,6 +314,44 @@ export class StudyPeerConnection {
     }
   }
 
+  /**
+   * Starts or stops forwarding the live desk on this link. Stopping detaches the camera first,
+   * so no further frame leaves this device while the change is still being negotiated.
+   */
+  public async setLiveDeskTrack(track: MediaStreamTrack | null): Promise<void> {
+    if (this.closed || (!track && !this.liveDesk)) return;
+    if (track && track.kind !== 'video') throw new Error('Live desk accepts only a video track.');
+    if (!this.liveDesk) {
+      this.liveDesk = this.pc.addTransceiver(track!, { direction: 'sendonly' });
+      preferCompactVideoCodecs(this.liveDesk);
+      return;
+    }
+    const replaced = this.liveDesk.sender.replaceTrack(track);
+    this.liveDesk.direction = track ? 'sendonly' : 'inactive';
+    await replaced.catch(() => undefined);
+  }
+
+  public async setLiveDeskQuality(quality: LiveDeskQuality): Promise<void> {
+    const sender = this.liveDesk?.sender;
+    if (this.closed || !sender?.track) return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) params.encodings = [{}];
+      const source = sender.track.getSettings?.().height ?? quality.height;
+      Object.assign(params.encodings[0]!, {
+        maxBitrate: quality.bitrate,
+        maxFramerate: quality.fps,
+        scaleResolutionDownBy: Math.max(1, source / quality.height),
+        priority: 'low',
+        networkPriority: 'low',
+      });
+      params.degradationPreference = 'maintain-resolution';
+      await sender.setParameters(params);
+    } catch {
+      // Some browsers restrict sender parameters. Congestion control still applies.
+    }
+  }
+
   private restartWithOffer(): void {
     if (this.closed) return;
     this.pc.restartIce?.();
@@ -426,7 +489,10 @@ export class StudyPeerConnection {
   private bindPeerEvents(): void {
     this.pc.onnegotiationneeded = () => {
       // Only the channel creator initiates the mesh. Avoid simultaneous initial offers.
-      if (!this.isPolite) void this.makeAndSendOffer(false);
+      // Afterwards only a live desk needs a new offer, from whichever end started it.
+      if (!this.isPolite || (this.liveDesk && this.pc.remoteDescription)) {
+        void this.makeAndSendOffer(false);
+      }
     };
 
     this.pc.onicecandidate = (event) => {
@@ -446,8 +512,11 @@ export class StudyPeerConnection {
       if (this.closed) {
         return;
       }
-      if (event.track.kind !== 'audio') return;
       const stream = new MediaStream([event.track]);
+      if (event.track.kind === 'video') {
+        this.callbacks.onRemoteLiveDesk?.(this.remotePeerId, stream);
+        return;
+      }
       this.callbacks.onRemoteAudioStream(this.remotePeerId, stream);
     };
 
@@ -502,7 +571,8 @@ export class StudyPeerConnection {
         this.callbacks.onSignalOffer(this.remotePeerId, this.pc.localDescription.sdp);
       }
     } catch {
-      this.setState('failed');
+      // A live desk offer that lost to the other end's offer must not mark a working link failed.
+      if (this.pc.connectionState !== 'connected') this.setState('failed');
     } finally {
       this.makingOffer = false;
     }

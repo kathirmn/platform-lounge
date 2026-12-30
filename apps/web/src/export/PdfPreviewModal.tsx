@@ -1,31 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ExportPreviewMemoryManager,
-  buildLocalRevisionPdf,
+  buildLocalDeckPdf,
   compositeApprovedPageWithInk,
 } from '@platform-lounge/export';
-import type { InkStroke, PageCorrectionSummary } from '@platform-lounge/ink';
-import type { ActiveSharedPageView } from '../room/useStudyRoomRtc';
+import type { DeckPageView } from '../room/useStudyRoomRtc';
 
 export interface PdfPreviewModalProps {
-  readonly page: ActiveSharedPageView;
-  readonly strokes: readonly InkStroke[];
-  readonly summary: PageCorrectionSummary;
+  /** All approved pages in deck order. */
+  readonly pages: readonly DeckPageView[];
   readonly onClose: () => void;
 }
 
-export function PdfPreviewModal({
-  page,
-  strokes,
-  summary,
-  onClose,
-}: PdfPreviewModalProps) {
+export function PdfPreviewModal({ pages, onClose }: PdfPreviewModalProps) {
+  const ready = pages.filter((page) => page.image);
+  const missing = pages.length - ready.length;
   const [building, setBuilding] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [previewImgUrl, setPreviewImgUrl] = useState<string | null>(null);
+  const [previewUrls, setPreviewUrls] = useState<readonly string[]>([]);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfByteLength, setPdfByteLength] = useState<number>(0);
-  const [pageCount, setPageCount] = useState<1 | 2>(1);
+  const [pageCount, setPageCount] = useState(1);
 
   const memoryRef = useRef<ExportPreviewMemoryManager | null>(null);
 
@@ -38,35 +33,34 @@ export function PdfPreviewModal({
 
     void (async () => {
       try {
-        const composited = await compositeApprovedPageWithInk({
-          imageBytes: page.bytes,
-          mimeType: page.mimeType,
-          width: page.meta.width,
-          height: page.meta.height,
-          orientation: page.meta.orientation,
-          strokes,
-        });
-
-        const pdfResult = await buildLocalRevisionPdf({
-          imageBytes: composited.bytes,
-          imageMimeType: composited.mimeType,
-          correction: summary.correction,
-          explanation: summary.explanation,
-          resolution: summary.resolution,
-          followUpQuestion: summary.followUpQuestion,
-          followUpAnswer: summary.followUpAnswer,
-        });
-
-        if (cancelled) {
-          manager.revokeAll();
-          return;
+        // Notes can change with every key press. Build once typing pauses.
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const sheets = [];
+        const images: Blob[] = [];
+        for (const { image, meta, strokes, summary } of pages) {
+          if (cancelled) return;
+          if (!image) continue;
+          const composited = await compositeApprovedPageWithInk({
+            imageBytes: image.bytes,
+            mimeType: image.mimeType,
+            width: meta.width,
+            height: meta.height,
+            orientation: meta.orientation,
+            strokes,
+          });
+          sheets.push({
+            imageBytes: composited.bytes,
+            imageMimeType: composited.mimeType,
+            correction: summary.correction,
+            explanation: summary.explanation,
+            resolution: summary.resolution,
+            followUpQuestion: summary.followUpQuestion,
+            followUpAnswer: summary.followUpAnswer,
+          });
+          images.push(new Blob([new Uint8Array(composited.bytes)], { type: composited.mimeType }));
         }
-
-        const imgCopy = new Uint8Array(composited.bytes.byteLength);
-        imgCopy.set(composited.bytes);
-        const imgUrl = manager.createObjectUrl(
-          new Blob([imgCopy.buffer], { type: composited.mimeType })
-        );
+        const pdfResult = await buildLocalDeckPdf(sheets);
+        if (cancelled) return;
 
         const pdfCopy = new Uint8Array(pdfResult.bytes.byteLength);
         pdfCopy.set(pdfResult.bytes);
@@ -74,7 +68,7 @@ export function PdfPreviewModal({
           new Blob([pdfCopy.buffer], { type: 'application/pdf' })
         );
 
-        setPreviewImgUrl(imgUrl);
+        setPreviewUrls(images.map((blob) => manager.createObjectUrl(blob)));
         setPdfUrl(nextPdfUrl);
         setPdfByteLength(pdfResult.bytes.byteLength);
         setPageCount(pdfResult.pageCount);
@@ -94,7 +88,7 @@ export function PdfPreviewModal({
         memoryRef.current = null;
       }
     };
-  }, [page, strokes, summary]);
+  }, [pages]);
 
   const handleDownload = () => {
     if (!pdfUrl) {
@@ -102,7 +96,10 @@ export function PdfPreviewModal({
     }
     const anchor = document.createElement('a');
     anchor.href = pdfUrl;
-    anchor.download = `study-revision-rev${page.meta.pageRevision}.pdf`;
+    anchor.download =
+      ready.length === 1
+        ? `study-revision-rev${ready[0]!.meta.pageRevision}.pdf`
+        : `study-revision-${ready.length}-pages.pdf`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
@@ -131,8 +128,8 @@ export function PdfPreviewModal({
       </div>
 
       <div className="privacy-checklist" data-testid="pdf-privacy-checklist">
-        <strong>Privacy check (local offline export):</strong> Includes only the approved study page,
-        final public ink, agreed correction, explanation, and optional follow-up.{' '}
+        <strong>Privacy check (local offline export):</strong> Includes only approved study pages,
+        final public ink, agreed corrections, explanations, and optional follow-ups.{' '}
         <strong>
           Excludes names, raw Blind Pin guesses, room codes, invite links, secrets, and private
           drafts.
@@ -145,37 +142,48 @@ export function PdfPreviewModal({
         </div>
       )}
 
-      {previewImgUrl && (
-        <div className="draft-preview-frame">
-          <img
-            src={previewImgUrl}
-            alt="Composited study page with approved public ink"
-            className="draft-preview-image"
-            data-testid="pdf-preview-image"
-          />
+      {missing > 0 && (
+        <div className="feedback feedback-error" role="alert" data-testid="pdf-missing-pages">
+          {missing} {missing === 1 ? 'page has' : 'pages have'} not arrived yet and{' '}
+          {missing === 1 ? 'is' : 'are'} left out of this PDF.
         </div>
       )}
 
-      <dl className="pdf-summary-preview">
-        <div>
-          <dt>Status</dt>
-          <dd>{summary.resolution === 'group-answer' ? 'Group answer' : 'Unresolved'}</dd>
+      {ready.map(({ pageId, summary }, index) => (
+        <div key={pageId}>
+          {ready.length > 1 && <h4 className="sub-heading">Page {index + 1}</h4>}
+          {previewUrls[index] && (
+            <div className="draft-preview-frame">
+              <img
+                src={previewUrls[index]}
+                alt={`Study page ${index + 1} with approved public ink`}
+                className="draft-preview-image"
+                data-testid={index === 0 ? 'pdf-preview-image' : `pdf-preview-image-${index + 1}`}
+              />
+            </div>
+          )}
+          <dl className="pdf-summary-preview">
+            <div>
+              <dt>Status</dt>
+              <dd>{summary.resolution === 'group-answer' ? 'Group answer' : 'Unresolved'}</dd>
+            </div>
+            <div>
+              <dt>Agreed correction</dt>
+              <dd>{summary.correction.trim() || 'No correction recorded.'}</dd>
+            </div>
+            <div>
+              <dt>Why</dt>
+              <dd>{summary.explanation.trim() || 'No explanation recorded.'}</dd>
+            </div>
+            {summary.followUpQuestion.trim().length > 0 && (
+              <div>
+                <dt>Follow-up after the pages</dt>
+                <dd>{summary.followUpQuestion.trim()}</dd>
+              </div>
+            )}
+          </dl>
         </div>
-        <div>
-          <dt>Agreed correction</dt>
-          <dd>{summary.correction.trim() || 'No correction recorded.'}</dd>
-        </div>
-        <div>
-          <dt>Why</dt>
-          <dd>{summary.explanation.trim() || 'No explanation recorded.'}</dd>
-        </div>
-        {summary.followUpQuestion.trim().length > 0 && (
-          <div>
-            <dt>Page 2 follow-up</dt>
-            <dd>{summary.followUpQuestion.trim()}</dd>
-          </div>
-        )}
-      </dl>
+      ))}
 
       <div className="action-row" style={{ marginTop: '0.75rem' }}>
         <button

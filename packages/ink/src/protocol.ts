@@ -27,17 +27,6 @@ export interface InkStroke {
   readonly createdAt: number;
 }
 
-export interface PageActiveMessage {
-  readonly v: typeof INK_PROTOCOL_VERSION;
-  readonly type: 'page-active';
-  readonly roomEpoch: string;
-  readonly pageId: string;
-  readonly pageRevision: number;
-  readonly width: number;
-  readonly height: number;
-  readonly orientation: DisplayRotation;
-}
-
 export interface StrokeCommitMessage {
   readonly v: typeof INK_PROTOCOL_VERSION;
   readonly type: 'stroke-commit';
@@ -81,7 +70,6 @@ export interface PointerClearMessage {
 }
 
 export type InkChannelMessage =
-  | PageActiveMessage
   | StrokeCommitMessage
   | StrokeUndoMessage
   | PointerMoveMessage
@@ -145,7 +133,6 @@ export type CompanionSketchMessage =
 
 const ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const VALID_ORIENTATIONS = new Set<number>([0, 90, 180, 270]);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -217,29 +204,6 @@ export function parseInkMessage(raw: string): InkChannelMessage | null {
   }
 
   switch (obj.type) {
-    case 'page-active': {
-      if (
-        typeof obj.width !== 'number' ||
-        obj.width <= 0 ||
-        typeof obj.height !== 'number' ||
-        obj.height <= 0 ||
-        typeof obj.orientation !== 'number' ||
-        !VALID_ORIENTATIONS.has(obj.orientation)
-      ) {
-        return null;
-      }
-      return {
-        v: INK_PROTOCOL_VERSION,
-        type: 'page-active',
-        roomEpoch: obj.roomEpoch,
-        pageId: obj.pageId,
-        pageRevision: obj.pageRevision,
-        width: obj.width,
-        height: obj.height,
-        orientation: obj.orientation as DisplayRotation,
-      };
-    }
-
     case 'stroke-commit': {
       if (!isPlainObject(obj.stroke) || !isValidStrokeDraft(obj.stroke)) {
         return null;

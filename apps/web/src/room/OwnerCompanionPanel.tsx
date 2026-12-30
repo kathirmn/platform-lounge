@@ -16,7 +16,9 @@ import {
   type CameraCapabilities,
   type CameraRotationDegrees,
   type CameraSettingsSnapshot,
+  type CompanionCapabilitiesMessage,
   type CompanionCommandResultMessage,
+  type CompanionStateMessage,
   type CompanionMode,
 } from '@platform-lounge/protocol';
 import { CompanionLinkBadge, CompanionLinkDetails } from '../companion/CompanionLinkStatus';
@@ -25,8 +27,9 @@ import type { Route, CompanionDiagnostics, RelayNotice, PeerConnectionState } fr
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { copyTextWithFallback } from '../lib/clipboard';
 import { ApiError, requestCompanionPair } from '../signaling/client';
-import type { PrivateDraftInput } from './PrivateDraftReview';
-import type { ActiveSharedPageView } from './useStudyRoomRtc';
+import type { PrivateDraftInput } from '../deck/draftTray';
+import { LIVE_DESK_NOTE, type StartLiveDesk } from '../desk-camera/LiveDeskPanel';
+import type { ActiveSharedPageView, LiveDeskSource } from './useStudyRoomRtc';
 
 export interface ActiveCompanionHandle {
   readonly companionPeerId: string;
@@ -50,6 +53,11 @@ interface OwnerCompanionPanelProps {
   readonly inkLocked: boolean;
   readonly onRevokeCompanion: (pairGen: number) => void;
   readonly onDraftReceived: (draft: PrivateDraftInput) => void;
+  readonly liveSource: LiveDeskSource | null;
+  readonly canGoLive: boolean;
+  readonly onStartLiveDesk: StartLiveDesk;
+  readonly onStopLiveDesk: (notice?: string) => void;
+  readonly onLiveDeskRotation: (rotation: CameraRotationDegrees) => void;
   readonly onRelayCompanionStroke: (
     msg: CompanionStrokeCommitMessage,
     expectedPairGen: number
@@ -63,6 +71,11 @@ interface OwnerCompanionPanelProps {
     expectedPairGen: number
   ) => boolean;
 }
+
+type PhoneStateMessage =
+  | CompanionCapabilitiesMessage
+  | CompanionStateMessage
+  | CompanionCommandResultMessage;
 
 function makeReqId(): string {
   const bytes = new Uint8Array(6);
@@ -83,6 +96,11 @@ export function OwnerCompanionPanel({
   inkLocked,
   onRevokeCompanion,
   onDraftReceived,
+  liveSource,
+  canGoLive,
+  onStartLiveDesk,
+  onStopLiveDesk,
+  onLiveDeskRotation,
   onRelayCompanionStroke,
   onRelayCompanionUndo,
   onRelayCompanionPointer,
@@ -107,7 +125,11 @@ export function OwnerCompanionPanel({
   const [playBlocked, setPlayBlocked] = useState(false);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const transferSessionRef = useRef<PageTransferSession | null>(null);
-  const lastSyncedSketchKeyRef = useRef<string | null>(null);
+  const syncedSketchKeysRef = useRef(new Set<string>());
+  const epochRef = useRef<number | undefined>(undefined);
+  const liveRequestRef = useRef<string | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const isLive = liveSource === 'phone';
   const onDraftReceivedRef = useRef(onDraftReceived);
   onDraftReceivedRef.current = onDraftReceived;
   const onRelayStrokeRef = useRef(onRelayCompanionStroke);
@@ -149,7 +171,10 @@ export function OwnerCompanionPanel({
       setSettings({ rotation: 0, paused: false, mode: 'camera' });
       setChannelOpen(false);
       setLastResult(null);
-      lastSyncedSketchKeyRef.current = null;
+      syncedSketchKeysRef.current.clear();
+      epochRef.current = undefined;
+      liveRequestRef.current = null;
+      setLiveError(null);
     }
   }, [activeCompanion]);
 
@@ -234,15 +259,12 @@ export function OwnerCompanionPanel({
       if (!msg || msg.pairGen !== activeCompanion.pairGen) {
         return;
       }
-      if (msg.type === 'capabilities') {
-        setCapabilities(msg.capabilities);
-        setSettings(msg.settings);
-      } else if (msg.type === 'companion-state') {
-        setSettings(msg.settings);
-      } else if (msg.type === 'command-result') {
-        setSettings(msg.settings);
-        setLastResult(msg);
-      }
+      if (msg.type === 'command') return;
+      epochRef.current = msg.settings.epoch;
+      setSettings(msg.settings);
+      if (msg.type === 'capabilities') setCapabilities(msg.capabilities);
+      if (msg.type === 'command-result') setLastResult(msg);
+      onPhoneStateRef.current(msg);
     };
 
     channel.addEventListener('open', syncOpen);
@@ -260,7 +282,12 @@ export function OwnerCompanionPanel({
   const sendCommand = useCallback(
     (payload: Record<string, unknown>, customReqId?: string) => {
       const channel = activeCompanion?.controlChannel;
-      if (!activeCompanion || !channel || channel.readyState !== 'open') {
+      // Never queue a command for a phone that is out of reach.
+      if (
+        !activeCompanion ||
+        activeCompanion.rtcState !== 'connected' ||
+        channel?.readyState !== 'open'
+      ) {
         return null;
       }
       const reqId = customReqId ?? makeReqId();
@@ -270,6 +297,7 @@ export function OwnerCompanionPanel({
           type: 'command',
           reqId,
           pairGen: activeCompanion.pairGen,
+          ...(epochRef.current ? { epoch: epochRef.current } : {}),
           ...payload,
         })
       );
@@ -277,6 +305,51 @@ export function OwnerCompanionPanel({
     },
     [activeCompanion]
   );
+
+  const onPhoneStateRef = useRef<(msg: PhoneStateMessage) => void>(() => undefined);
+  onPhoneStateRef.current = (msg) => {
+    const requested = msg.type === 'command-result' && msg.reqId === liveRequestRef.current;
+    if (requested) liveRequestRef.current = null;
+    if (!msg.settings.live) {
+      if (isLive) onStopLiveDesk('Live desk stopped because the phone camera stopped.');
+      if (requested) {
+        setLiveError(
+          msg.settings.paused
+            ? 'The phone camera is paused. Resume it on the phone, then start again.'
+            : 'The phone could not start its camera. Check the phone, then start again.'
+        );
+      }
+      return;
+    }
+    if (!requested) return;
+    const track = activeCompanion?.remoteStream?.getVideoTracks()[0];
+    const refused = track
+      ? onStartLiveDesk('phone', track, msg.settings.rotation)
+      : 'The phone picture has not arrived yet. Try again in a moment.';
+    if (refused) {
+      setLiveError(refused);
+      sendCommand({ action: 'setLiveDesk', enabled: false });
+    }
+  };
+
+  // When the live desk ends here for any reason, the phone leaves live mode and its torch goes off.
+  const wasLiveRef = useRef(false);
+  useEffect(() => {
+    if (wasLiveRef.current && !isLive) sendCommand({ action: 'setLiveDesk', enabled: false });
+    wasLiveRef.current = isLive;
+  }, [isLive, sendCommand]);
+
+  // A dropped phone link ends the live desk. It never comes back by itself.
+  const linkState = activeCompanion?.rtcState;
+  useEffect(() => {
+    if (isLive && linkState !== 'connected') {
+      onStopLiveDesk('Live desk stopped because the phone link dropped. Start it again when the phone is back.');
+    }
+  }, [isLive, linkState, onStopLiveDesk]);
+
+  useEffect(() => {
+    if (isLive) onLiveDeskRotation(settings.rotation);
+  }, [isLive, onLiveDeskRotation, settings.rotation]);
 
   // Keep paired phone synced with the active page & committed strokes while in Sketch Mode.
   useEffect(() => {
@@ -294,14 +367,19 @@ export function OwnerCompanionPanel({
     }
 
     const sketchPageKey = `sketch_${activeSharedPage.meta.pageId}_r${activeSharedPage.meta.pageRevision}`;
-    if (lastSyncedSketchKeyRef.current !== sketchPageKey && transferSessionRef.current) {
-      lastSyncedSketchKeyRef.current = sketchPageKey;
-      void transferSessionRef.current.sendPage({
-        transferId: `sktx_${Date.now()}`,
-        pageId: sketchPageKey,
-        mimeType: activeSharedPage.mimeType,
-        bytes: activeSharedPage.bytes,
-      });
+    const synced = syncedSketchKeysRef.current;
+    if (!synced.has(sketchPageKey) && transferSessionRef.current) {
+      synced.add(sketchPageKey);
+      void transferSessionRef.current
+        .sendPage({
+          transferId: `sktx_${Date.now()}`,
+          pageId: sketchPageKey,
+          mimeType: activeSharedPage.mimeType,
+          bytes: activeSharedPage.bytes,
+        })
+        .then((result) => {
+          if (result.status !== 'delivered') synced.delete(sketchPageKey);
+        });
     }
 
     controlChannel.send(
@@ -374,6 +452,8 @@ export function OwnerCompanionPanel({
 
   const handleToggleMode = () => {
     const nextMode: CompanionMode = isSketchMode ? 'camera' : 'sketch';
+    // Classmates lose the picture here first, not after the phone has answered.
+    if (isLive) onStopLiveDesk('Live desk stopped because the phone is now a Sketch Pad.');
     sendCommand({ action: 'setMode', mode: nextMode });
   };
 
@@ -389,6 +469,11 @@ export function OwnerCompanionPanel({
 
   const handleShutter = () => {
     sendCommand({ action: 'shutter' });
+  };
+
+  const handleStartLive = () => {
+    setLiveError(null);
+    liveRequestRef.current = sendCommand({ action: 'setLiveDesk', enabled: true });
   };
 
   const formatCountdown = (secs: number) => {
@@ -493,8 +578,10 @@ export function OwnerCompanionPanel({
             relayNotice={activeCompanion.relayNotice}
             retry={activeCompanion.retry}
           />
-          <div className="private-banner" data-testid="private-preview-badge">
-            {isSketchMode
+          <div className={isLive ? 'live-banner' : 'private-banner'} data-testid="private-preview-badge">
+            {isLive
+              ? `LIVE DESK — classmates can see this camera. ${LIVE_DESK_NOTE}.`
+              : isSketchMode
               ? 'Phone in Sketch Pad mode — camera & torch off; phone strokes relay under your name'
               : 'Private preview — classmates cannot see this yet'}
           </div>
@@ -572,6 +659,27 @@ export function OwnerCompanionPanel({
                 Capture page
               </button>
 
+              {isLive ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-compact"
+                  onClick={() => onStopLiveDesk()}
+                  data-testid="stop-live-desk-button"
+                >
+                  Stop live desk
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-compact"
+                  disabled={controlsDisabled || !canGoLive || liveSource !== null}
+                  onClick={handleStartLive}
+                  data-testid="start-live-desk-button"
+                >
+                  Start live desk
+                </button>
+              )}
+
               <button
                 type="button"
                 className="btn btn-secondary btn-compact"
@@ -605,6 +713,17 @@ export function OwnerCompanionPanel({
             ) : (
               <p className="muted-text" data-testid="zoom-unsupported-note">
                 Hardware zoom: not advertised by this camera
+              </p>
+            )}
+
+            {settings.paused && (
+              <p className="feedback" role="status" data-testid="phone-paused-note">
+                The phone camera is paused. Tap Resume camera on the phone to continue.
+              </p>
+            )}
+            {liveError && (
+              <p className="feedback feedback-error" role="alert" data-testid="phone-live-error">
+                {liveError}
               </p>
             )}
 

@@ -365,3 +365,8 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
   3. Run the 4-device Wi-Fi check from the Phase 5A–5B entry and confirm no link is relayed.
   4. Set `TURN_ENABLED=false` afterwards unless the pilot continues.
 - Rollback and next selectable step — Fastest: set `TURN_ENABLED=false`. Code: revert the changes in `eac574e` but keep the `v2` migration and an exported `BudgetDurableObject` class, because Cloudflare rejects a deploy that drops a class without a delete migration. Phase 6 was not started and needs explicit selection.
+
+### Phases 3–5 • Real-device results before Phase 6
+
+- Status — PENDING. Physical 5G+ TURN & 4-device checks still pending — proceeding with Phase 6A–6C code build first.
+- Why this is recorded — The phase guide asks for a Phase 5 PASS before Phase 6. The owner chose to build 6A–6C first. No real-device results were supplied, so Phases 3, 4 and 5 stay `PENDING`, and nothing below changes that.

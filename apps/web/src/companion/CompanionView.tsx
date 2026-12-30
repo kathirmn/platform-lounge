@@ -5,8 +5,10 @@ import {
   sanitizeAndNormalizeImage,
   type CameraTrackLike,
 } from '@platform-lounge/camera';
+import { LIVE_DESK_NOTE } from '../desk-camera/LiveDeskPanel';
 import {
   INK_PROTOCOL_VERSION,
+  MAX_DECK_PAGES,
   parseCompanionSketchMessage,
   type InkStroke,
   type SharedPageMeta,
@@ -17,6 +19,7 @@ import {
   type CameraSettingsSnapshot,
   type CompanionMode,
   type CompanionRedeemResponse,
+  type CompanionStateMessage,
 } from '@platform-lounge/protocol';
 import { CompanionLinkBadge, CompanionLinkDetails } from './CompanionLinkStatus';
 import { RouteBadge } from '../room/RouteBadge';
@@ -43,6 +46,29 @@ type CompanionStage =
   | 'revoked'
   | 'error';
 
+/** Video only. This view never asks for a microphone. */
+async function openRearCamera(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, ...previewConstraints(720) },
+      audio: false,
+    });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name !== 'OverconstrainedError' && name !== 'TypeError') throw err;
+    return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+  }
+}
+
+function cameraErrorText(err: unknown): string {
+  const name = err instanceof Error ? err.name : 'PermissionError';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return 'Camera permission was blocked. If you opened this inside an in-app browser, open it in Chrome or Safari and ensure Camera permission is allowed in site and phone settings.';
+  }
+  if (name === 'NotFoundError') return 'No camera was found on this device.';
+  return 'Could not start rear camera. Close other apps using the camera and try again.';
+}
+
 export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionViewProps) {
   const [stage, setStage] = useState<CompanionStage>('redeeming');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -67,6 +93,8 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
   const [sketchStrokes, setSketchStrokes] = useState<readonly InkStroke[]>([]);
   const [sketchInkLocked, setSketchInkLocked] = useState(false);
   const [videoTrackEnabled, setVideoTrackEnabled] = useState(false);
+  const [pauseReason, setPauseReason] = useState<string | null>(null);
+  const [linkLost, setLinkLost] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -81,8 +109,12 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
   const sketchUrlsRef = useRef<Map<string, string>>(new Map());
   const pendingSketchMetaRef = useRef<SharedPageMeta | null>(null);
   const redeemedOnceRef = useRef(false);
+  const wasConnectedRef = useRef(false);
 
   const teardownAll = useCallback(async () => {
+    // Detach first, so the closing socket is not mistaken for a lost link.
+    const client = clientRef.current;
+    clientRef.current = null;
     if (transferSessionRef.current) {
       if (activeTransferIdRef.current) {
         transferSessionRef.current.abortTransfer(activeTransferIdRef.current, 'companion_revoked');
@@ -124,9 +156,58 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     pcRef.current?.close();
     pcRef.current = null;
     controlChannelRef.current = null;
-    clientRef.current?.leave();
-    clientRef.current = null;
+    client?.leave();
   }, []);
+
+  /** Shows the camera state here, tells the laptop and matches the capture quality to it. */
+  const publishState = useCallback((stateMsg: CompanionStateMessage) => {
+    setSettings(stateMsg.settings);
+    setPaused(stateMsg.settings.paused);
+    pcRef.current?.setLiveDesk(Boolean(stateMsg.settings.live));
+    setVideoTrackEnabled(Boolean(videoTrackRef.current?.enabled));
+    if (controlChannelRef.current?.readyState === 'open') {
+      controlChannelRef.current.send(JSON.stringify(stateMsg));
+    }
+  }, []);
+
+  const stopLive = useCallback(async () => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    await controller.setLive(false);
+    publishState(controller.getStateMessage());
+  }, [publishState]);
+
+  /** The phone's browser can end a camera at any time, for example for an incoming call. */
+  const watchCamera = useCallback(
+    (track: MediaStreamTrack) => {
+      track.addEventListener('ended', () => {
+        const controller = controllerRef.current;
+        if (videoTrackRef.current !== track || !controller || controller.isRevoked()) return;
+        void controller.setPaused(true).then((stateMsg) => {
+          setPauseReason('Your phone stopped the camera. Tap Resume camera to open it again.');
+          publishState(stateMsg);
+        });
+      });
+    },
+    [publishState]
+  );
+
+  /** Commands sent while the link was down must never run late, and the camera stays not live. */
+  const handleLinkState = useCallback(
+    (next: PeerConnectionState) => {
+      setRtcState(next);
+      const controller = controllerRef.current;
+      const connected = next === 'connected';
+      if (!controller || connected === wasConnectedRef.current) return;
+      wasConnectedRef.current = connected;
+      if (connected) publishState(controller.getStateMessage());
+      else {
+        controller.invalidateQueuedCommands();
+        void stopLive();
+      }
+    },
+    [publishState, stopLive]
+  );
 
   // Redeem single-use pairing token on mount (ZERO getUserMedia calls until user clicks Allow!).
   useEffect(() => {
@@ -175,11 +256,10 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden' && controllerRef.current) {
         void controllerRef.current.handleVisibilityHidden().then((stateMsg) => {
-          setPaused(true);
-          setSettings(stateMsg.settings);
-          if (controlChannelRef.current?.readyState === 'open') {
-            controlChannelRef.current.send(JSON.stringify(stateMsg));
-          }
+          setPauseReason(
+            'Camera paused because this page went into the background. Tap Resume camera when you are ready.'
+          );
+          publishState(stateMsg);
         });
       }
     };
@@ -187,7 +267,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [publishState]);
 
   // Cleanup on unmount.
   useEffect(() => {
@@ -246,31 +326,9 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
 
     let stream: MediaStream;
     try {
-      try {
-        // Audio hard rule: video ONLY, audio: false (zero microphone, zero echo).
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' }, ...previewConstraints(720) },
-          audio: false,
-        });
-      } catch (constraintErr) {
-        const errName = constraintErr instanceof Error ? constraintErr.name : '';
-        if (errName === 'OverconstrainedError' || errName === 'TypeError') {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        } else {
-          throw constraintErr;
-        }
-      }
+      stream = await openRearCamera();
     } catch (err) {
-      const name = err instanceof Error ? err.name : 'PermissionError';
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        setErrorMessage(
-          'Camera permission was blocked. If you opened this inside an in-app browser, open it in Chrome or Safari and ensure Camera permission is allowed in site and phone settings.'
-        );
-      } else if (name === 'NotFoundError') {
-        setErrorMessage('No camera was found on this device.');
-      } else {
-        setErrorMessage('Could not start rear camera. Close other apps using the camera and try again.');
-      }
+      setErrorMessage(cameraErrorText(err));
       return;
     }
 
@@ -289,6 +347,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     });
     controllerRef.current = controller;
     setSettings(controller.getSettingsSnapshot());
+    watchCamera(videoTrack);
     setStage('active');
 
     // Attach local viewfinder preview (muted, video-only).
@@ -302,7 +361,14 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       roomCode: redeemed.roomCode,
       sessionToken: '', // Companion uses single-use pairing ticket; fresh QR required if revoked.
       callbacks: {
-        onConnectionStateChange: () => undefined,
+        onConnectionStateChange: (state) => {
+          if (state !== 'disconnected' || clientRef.current !== client) return;
+          // The room ends a pairing whose phone drops off, so the camera must not stay on.
+          void teardownAll().then(() => {
+            setLinkLost(true);
+            setStage('revoked');
+          });
+        },
         onAuthenticated: () => {
           const pc = new CompanionPeerConnection({
             side: 'companion',
@@ -313,7 +379,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               onSignalIce: (to, candidate) => client.sendIce(to, candidate),
               onTurnRequest: (to, reason) => client.sendTurnRequest(to, reason),
               onRelayNotice: setRelayNotice,
-              onStateChange: setRtcState,
+              onStateChange: handleLinkState,
               onDiagnostics: setDiagnostics,
               onSample: (sample) => setRoute(sample.route),
               onTransferChannel: (channel) => {
@@ -381,18 +447,23 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
                   }
 
                   void controllerRef.current.handleCommand(event.data).then(async (result) => {
+                    if (result.action === 'setLiveDesk') {
+                      pcRef.current?.setLiveDesk(Boolean(result.settings.live));
+                    }
                     // Phase 4B hardware safety: suspend video forwarding BEFORE showing Sketch Pad.
                     if (result.action === 'setMode' && result.status === 'applied') {
                       if (result.settings.mode === 'sketch') {
+                        pcRef.current?.setLiveDesk(false);
                         await pcRef.current?.suspendVideoForwarding();
                         if (videoRef.current) {
                           videoRef.current.srcObject = null;
                         }
-                        setVideoTrackEnabled(videoTrack.enabled);
+                        setVideoTrackEnabled(Boolean(videoTrackRef.current?.enabled));
                         setMode('sketch');
                       } else {
-                        await pcRef.current?.resumeVideoForwarding(videoTrack);
-                        setVideoTrackEnabled(videoTrack.enabled);
+                        const track = videoTrackRef.current;
+                        if (track) await pcRef.current?.resumeVideoForwarding(track);
+                        setVideoTrackEnabled(Boolean(track?.enabled));
                         setMode('camera');
                         requestAnimationFrame(() => {
                           if (videoRef.current && streamRef.current) {
@@ -415,12 +486,13 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
                       result.action === 'shutter' &&
                       result.status === 'applied' &&
                       !controllerRef.current?.isRevoked() &&
-                      !controllerRef.current?.isPaused()
+                      !controllerRef.current?.isPaused() &&
+                      videoTrackRef.current
                     ) {
                       try {
                         setDraftStatus('Capturing full-resolution still…');
                         const captured = await captureStillFromCamera({
-                          track: videoTrack as unknown as CameraTrackLike,
+                          track: videoTrackRef.current as unknown as CameraTrackLike,
                           videoElement: videoRef.current,
                         });
                         const sanitized = await sanitizeAndNormalizeImage(
@@ -483,25 +555,24 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
 
     clientRef.current = client;
     client.connect(redeemed.wsTicket);
-  }, [redeemed, sendPrivateDraftToOwner, teardownAll]);
+  }, [handleLinkState, redeemed, sendPrivateDraftToOwner, teardownAll, watchCamera]);
 
   const handleGalleryImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const files = [...(event.target.files ?? [])].slice(0, MAX_DECK_PAGES);
     event.target.value = '';
-    if (!file) {
-      return;
-    }
     setErrorMessage(null);
     try {
-      setDraftStatus('Validating & stripping metadata…');
-      const rawBytes = new Uint8Array(await file.arrayBuffer());
-      const sanitized = await sanitizeAndNormalizeImage(rawBytes, file.type);
-      await sendPrivateDraftToOwner({
-        bytes: sanitized.bytes,
-        mimeType: sanitized.mimeType,
-        pageId: `import_${Date.now()}`,
-        label: file.name || 'imported-photo',
-      });
+      for (const [index, file] of files.entries()) {
+        setDraftStatus('Validating & stripping metadata…');
+        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        const sanitized = await sanitizeAndNormalizeImage(rawBytes, file.type);
+        await sendPrivateDraftToOwner({
+          bytes: sanitized.bytes,
+          mimeType: sanitized.mimeType,
+          pageId: `import_${Date.now()}_${index}`,
+          label: file.name || 'imported-photo',
+        });
+      }
     } catch (err) {
       setDraftStatus(null);
       setErrorMessage(
@@ -514,14 +585,32 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     if (!controllerRef.current) {
       return;
     }
-    const nextPaused = !paused;
-    const stateMsg = await controllerRef.current.setPaused(nextPaused);
-    setPaused(nextPaused);
-    setSettings(stateMsg.settings);
-    if (controlChannelRef.current?.readyState === 'open') {
-      controlChannelRef.current.send(JSON.stringify(stateMsg));
+    const controller = controllerRef.current;
+    setErrorMessage(null);
+    setPauseReason(null);
+    if (paused && videoTrackRef.current?.readyState === 'ended') {
+      try {
+        const stream = await openRearCamera();
+        const track = stream.getVideoTracks()[0]!;
+        if (controllerRef.current !== controller || controller.isRevoked()) {
+          track.stop();
+          return;
+        }
+        streamRef.current = stream;
+        videoTrackRef.current = track;
+        watchCamera(track);
+        controller.replaceTrack(track as unknown as CameraTrackLike);
+        if (controller.getMode() === 'camera') {
+          await pcRef.current?.resumeVideoForwarding(track);
+          if (videoRef.current) videoRef.current.srcObject = stream;
+        }
+      } catch (err) {
+        setErrorMessage(cameraErrorText(err));
+        return;
+      }
     }
-  }, [paused]);
+    publishState(await controller.setPaused(!paused));
+  }, [paused, publishState, watchCamera]);
 
   const handleRevoke = useCallback(async () => {
     if (redeemed) {
@@ -659,6 +748,11 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       <section className="card" data-testid="companion-revoked-view">
         <p className="eyebrow">Phone camera unpaired</p>
         <h1 className="hero-title">Camera stopped &amp; unpaired</h1>
+        {linkLost && (
+          <p className="feedback" role="status" data-testid="companion-link-lost">
+            This phone lost its connection to the room, for example when it changed networks.
+          </p>
+        )}
         <p className="lead-text">
           All video tracks have been stopped, torch forced off, pending drafts aborted, and this
           pairing generation is permanently revoked. Scan a new QR code from your laptop to pair
@@ -728,7 +822,9 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
             {mode === 'sketch' ? 'Phone Sketch Pad' : 'Paired phone camera'} · Room{' '}
             {redeemed?.roomCode}
           </p>
-          <h1 className="hero-title">Private to {redeemed?.ownerNickname}</h1>
+          <h1 className="hero-title">
+            {settings.live ? 'Classmates can see this' : `Private to ${redeemed?.ownerNickname}`}
+          </h1>
         </div>
         <span
           className={`badge ${
@@ -765,6 +861,11 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
           <div className="sketch-mode-banner" data-testid="companion-sketch-badge">
             Sketch Pad — shared ink live with room (camera paused)
           </div>
+          {rtcState !== 'connected' && (
+            <p className="feedback" role="status" data-testid="companion-sketch-reconnecting">
+              Reconnecting. Drawing is paused so nothing is lost.
+            </p>
+          )}
 
           {sketchPage && redeemed ? (
             <StudyCanvas
@@ -774,7 +875,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               remotePointers={[]}
               authorPeerId={redeemed.ownerPeerId}
               mode="sketch-pad"
-              inkLocked={sketchInkLocked}
+              inkLocked={sketchInkLocked || rtcState !== 'connected'}
               onCommitStroke={handleSketchCommitStroke}
               onUndo={handleSketchUndo}
               onPointerMove={handleSketchPointerMove}
@@ -811,9 +912,32 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
         </>
       ) : (
         <>
+          {settings.live && (
+            <div className="live-banner" role="status" data-testid="companion-live-indicator">
+              <p>
+                <span className="badge badge-live">LIVE DESK</span> {LIVE_DESK_NOTE}
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary btn-compact"
+                onClick={() => void stopLive()}
+                data-testid="companion-stop-live-button"
+              >
+                Stop live desk
+              </button>
+            </div>
+          )}
+          {paused && pauseReason && (
+            <p className="feedback" role="status" data-testid="companion-pause-reason">
+              {pauseReason}
+            </p>
+          )}
           <p className="panel-note">
             Video only (no mic/speaker). Captured photos and imports go privately to your laptop
-            first — classmates see nothing until you approve.
+            first.{' '}
+            {settings.live
+              ? 'Classmates see this live picture, but no photo until you approve it.'
+              : 'Classmates see nothing until you approve.'}
           </p>
 
           <div className="viewfinder-box">
@@ -854,6 +978,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
             ref={importInputRef}
             type="file"
             accept="image/png,image/jpeg,image/webp"
+            multiple
             className="sr-only"
             onChange={(e) => {
               void handleGalleryImport(e);

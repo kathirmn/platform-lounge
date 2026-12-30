@@ -60,7 +60,9 @@ export class CompanionPeerConnection {
   private transferChannel: RTCDataChannel | null = null;
   private videoSender: RTCRtpSender | null = null;
   private state: PeerConnectionState = 'idle';
-  private adapt?: (sample: LinkSample) => void;
+  private adapt?: ReturnType<typeof adaptPreview>;
+  private videoTrack: MediaStreamTrack | null = null;
+  private live = false;
   private stopMonitor?: () => void;
   private readonly recovery: TurnRecovery;
   private closed = false;
@@ -160,8 +162,7 @@ export class CompanionPeerConnection {
     if (track.kind !== 'video') {
       throw new Error('CompanionPeerConnection forbids audio tracks.');
     }
-    if ('contentHint' in track) track.contentHint = 'detail';
-    this.adapt = adaptPreview(track);
+    this.bindPreview(track);
     this.videoSender = this.pc.addTrack(track, stream);
   }
 
@@ -189,7 +190,22 @@ export class CompanionPeerConnection {
     if (!this.videoSender || typeof this.videoSender.replaceTrack !== 'function') {
       return;
     }
+    // A phone may have to reopen its camera after the browser was in the background.
+    if (track !== this.videoTrack) this.bindPreview(track);
     await this.videoSender.replaceTrack(track);
+  }
+
+  /** Phone side: capture at live desk detail and frame rate while classmates are watching. */
+  public setLiveDesk(live: boolean): void {
+    this.live = live;
+    this.adapt?.setLive(live);
+  }
+
+  private bindPreview(track: MediaStreamTrack): void {
+    if ('contentHint' in track) track.contentHint = 'detail';
+    this.videoTrack = track;
+    this.adapt = adaptPreview(track);
+    this.adapt.setLive(this.live);
   }
 
   /**

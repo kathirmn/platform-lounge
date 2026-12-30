@@ -1,3 +1,4 @@
+import { liveDeskConstraints } from './liveDesk.js';
 import type { Route } from './routeClassifier.js';
 
 export interface LinkSample {
@@ -52,23 +53,27 @@ export function adaptPreview(track: MediaStreamTrack, faces: readonly MediaStrea
   let applied: PreviewHeight | undefined;
   let target: PreviewHeight = 720;
   let busy = false;
+  let live = false;
 
   async function apply() {
     if (busy || target === applied || !track.enabled || track.readyState === 'ended') return;
     busy = true;
     const next = target;
+    const wasLive = live;
+    const limits = live ? liveDeskConstraints(next) : previewConstraints(next);
     try {
-      await track.applyConstraints({ ...track.getConstraints(), ...previewConstraints(next) });
+      await track.applyConstraints({ ...track.getConstraints(), ...limits });
       applied = next;
     } catch {
       // Some cameras only support fixed capture sizes. Keep the existing stream.
     } finally {
       busy = false;
-      if (target !== next) void apply();
+      if (wasLive !== live) applied = undefined;
+      if (target !== next || wasLive !== live) void apply();
     }
   }
 
-  return (sample: LinkSample) => {
+  const adapt = (sample: LinkSample) => {
     const next = ladder.update(sample, performance.now());
     if (next < target) {
       for (const face of faces) if (face.kind === 'video') face.enabled = false;
@@ -76,4 +81,12 @@ export function adaptPreview(track: MediaStreamTrack, faces: readonly MediaStrea
     target = next;
     void apply();
   };
+  /** Live desk keeps detail at 5-10 fps instead of the smoother private preview. */
+  const setLive = (next: boolean) => {
+    if (next === live) return;
+    live = next;
+    applied = undefined;
+    void apply();
+  };
+  return Object.assign(adapt, { setLive });
 }

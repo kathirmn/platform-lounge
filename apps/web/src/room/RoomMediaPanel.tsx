@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { sanitizeAndNormalizeImage } from '@platform-lounge/camera';
+import { renderApprovedDerivative, sanitizeAndNormalizeImage } from '@platform-lounge/camera';
+import { MAX_DECK_PAGES } from '@platform-lounge/ink';
 import type {
   BlindPinRoundState,
   InkStroke,
@@ -12,14 +13,30 @@ import type { PeerConnectionState } from '@platform-lounge/rtc';
 import { BlindPinPanel } from '../canvas/BlindPinPanel';
 import { getPinColorForIndex } from '../canvas/pinColors';
 import { StudyCanvas, type RevealedPinMarker } from '../canvas/StudyCanvas';
+import { DeckStrip } from '../deck/DeckStrip';
+import { DraftTray } from '../deck/DraftTray';
+import {
+  acceptReviewed,
+  addToTray,
+  dropReviewed,
+  editDraft,
+  moveDraft,
+  newPageCount,
+  receiveDraft,
+  removeDraft,
+  type ApprovedImage,
+  type DraftState,
+  type PrivateDraftInput,
+} from '../deck/draftTray';
 import { PdfPreviewModal } from '../export/PdfPreviewModal';
-import { PrivateDraftReview, type PrivateDraftInput } from './PrivateDraftReview';
+import { PrivateDraftReview } from './PrivateDraftReview';
 import { SinglePhoneCaptureModal } from './SinglePhoneCaptureModal';
 import { generateSyntheticTestPng } from './syntheticImage';
 import type {
   ActiveSharedPageView,
+  DeckPageView,
   OutboundTransferView,
-  ReceivedPageView,
+  PublishItem,
 } from './useStudyRoomRtc';
 
 interface RemoteAudioElementProps {
@@ -76,12 +93,19 @@ interface RoomMediaPanelProps {
   readonly remoteStreams: Record<string, MediaStream>;
   readonly onToggleMic: () => void;
   readonly outboundTransfers: readonly OutboundTransferView[];
-  readonly receivedPages: readonly ReceivedPageView[];
   readonly transferError: string | null;
-  readonly onSendPage: (bytes: Uint8Array, mimeType: string, label: string) => void;
-  readonly onRetryTransfer: (pageId: string, peerId: string) => void;
-  readonly privateDraft: PrivateDraftInput | null;
-  readonly onPrivateDraftChange: (draft: PrivateDraftInput | null) => void;
+  readonly deck: readonly DeckPageView[];
+  readonly viewedPageId: string | null;
+  readonly presenterPageId: string | null;
+  readonly onPublishPages: (items: readonly PublishItem[]) => Promise<boolean>;
+  readonly onSelectPage: (pageId: string) => void;
+  readonly onMovePage: (pageId: string, delta: number) => void;
+  readonly onRemovePage: (pageId: string) => void;
+  readonly onCloseDeck: () => void;
+  readonly onRequestMissingPage: (pageId: string) => void;
+  readonly onRetryTransfer: (key: string, peerId: string) => void;
+  readonly drafts: DraftState;
+  readonly onDraftsChange: React.Dispatch<React.SetStateAction<DraftState>>;
   readonly activeSharedPage: ActiveSharedPageView | null;
   readonly inkStrokes: readonly InkStroke[];
   readonly remotePointers: readonly RemotePointerState[];
@@ -122,12 +146,19 @@ export function RoomMediaPanel({
   remoteStreams,
   onToggleMic,
   outboundTransfers,
-  receivedPages,
   transferError,
-  onSendPage,
+  deck,
+  viewedPageId,
+  presenterPageId,
+  onPublishPages,
+  onSelectPage,
+  onMovePage,
+  onRemovePage,
+  onCloseDeck,
+  onRequestMissingPage,
   onRetryTransfer,
-  privateDraft,
-  onPrivateDraftChange,
+  drafts,
+  onDraftsChange,
   activeSharedPage,
   inkStrokes,
   remotePointers,
@@ -159,6 +190,8 @@ export function RoomMediaPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [singlePhoneOpen, setSinglePhoneOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const publishingRef = useRef(false);
   const [localImportError, setLocalImportError] = useState<string | null>(null);
 
   const revealedPins: readonly RevealedPinMarker[] = useMemo(() => {
@@ -190,23 +223,60 @@ export function RoomMediaPanel({
     });
   };
 
+  const receivedPages = deck.filter((page) => !page.isOwn && page.image);
+  const reviewing = drafts.incoming[0];
+  // Pages of students who left do not count toward the limit.
+  const deckSize = deck.filter(
+    (page) => page.isOwn || peers.some((peer) => peer.peerId === page.fromPeerId)
+  ).length;
+  const freeSlots = MAX_DECK_PAGES - deckSize - newPageCount(drafts);
+
+  const pageNumber = (pageId: string): number | null =>
+    deck.findIndex((page) => page.pageId === pageId) + 1 || null;
+
+  const replacingLabel = (): string | null => {
+    const target = reviewing?.target;
+    if (!target) return null;
+    if (target.kind === 'page') return `page ${pageNumber(target.pageId) ?? ''}`.trim();
+    return `draft ${drafts.tray.findIndex((draft) => draft.draftId === target.draftId) + 1}`;
+  };
+
+  const readPhoto = async (file: File, index: number): Promise<PrivateDraftInput> => {
+    const sanitized = await sanitizeAndNormalizeImage(
+      new Uint8Array(await file.arrayBuffer()),
+      file.type
+    );
+    return {
+      draftId: `local_${Date.now()}_${index}`,
+      source: 'local-picker',
+      label: file.name || 'selected-photo.jpg',
+      bytes: sanitized.bytes,
+      mimeType: sanitized.mimeType,
+    };
+  };
+
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const files = [...(event.target.files ?? [])];
     event.target.value = '';
-    if (!file) {
-      return;
-    }
     setLocalImportError(null);
     try {
-      const rawBytes = new Uint8Array(await file.arrayBuffer());
-      const sanitized = await sanitizeAndNormalizeImage(rawBytes, file.type);
-      onPrivateDraftChange({
-        draftId: `local_${Date.now()}`,
-        source: 'local-picker',
-        label: file.name || 'selected-photo.jpg',
-        bytes: sanitized.bytes,
-        mimeType: sanitized.mimeType,
-      });
+      if (files.length === 1) {
+        const draft = await readPhoto(files[0]!, 0);
+        onDraftsChange((prev) => receiveDraft(prev, draft));
+      } else if (files.length > freeSlots) {
+        setLocalImportError(
+          `A deck holds up to ${MAX_DECK_PAGES} pages. You can add ${Math.max(0, freeSlots)} more.`
+        );
+      } else if (files.length > 1) {
+        // Several photos go straight to the private tray, where each can still be edited.
+        const ready: { input: PrivateDraftInput; approved: ApprovedImage }[] = [];
+        for (const [index, file] of files.entries()) {
+          const input = await readPhoto(file, index);
+          const { bytes, mimeType } = await renderApprovedDerivative(input.bytes, input.mimeType, {});
+          ready.push({ input, approved: { bytes, mimeType, label: input.label } });
+        }
+        onDraftsChange((prev) => addToTray(prev, ready));
+      }
     } catch (err) {
       setLocalImportError(
         err instanceof Error ? err.message : 'Could not open the selected image file.'
@@ -214,9 +284,52 @@ export function RoomMediaPanel({
     }
   };
 
+  /** One publish at a time, so a double tap cannot share the same photo twice. */
+  const publishOnce = async (items: readonly PublishItem[]): Promise<boolean> => {
+    if (publishingRef.current) return false;
+    publishingRef.current = true;
+    setPublishing(true);
+    const published = await onPublishPages(items).catch(() => false);
+    publishingRef.current = false;
+    setPublishing(false);
+    return published;
+  };
+
+  const publishTray = async () => {
+    const batch = drafts.tray;
+    const published = await publishOnce(
+      batch.map(({ approved, replacesPageId }) => ({
+        ...approved,
+        ...(replacesPageId ? { replacesPageId } : {}),
+      }))
+    );
+    if (published) {
+      onDraftsChange((prev) => ({
+        ...prev,
+        tray: prev.tray.filter((draft) => !batch.includes(draft)),
+      }));
+    }
+  };
+
+  const shareReviewed = async (approved: ApprovedImage) => {
+    const target = reviewing?.target;
+    const shared = await publishOnce([
+      { ...approved, ...(target?.kind === 'page' ? { replacesPageId: target.pageId } : {}) },
+    ]);
+    if (shared) {
+      onDraftsChange((prev) => (prev.incoming[0] === reviewing ? dropReviewed(prev) : prev));
+    }
+  };
+
   const handleSendSynthetic = () => {
-    const synthetic = generateSyntheticTestPng();
-    onSendPage(synthetic.bytes, synthetic.mimeType, synthetic.label);
+    const { bytes, mimeType, label } = generateSyntheticTestPng();
+    // Sending again while the test page is open retakes it, like a new photo of the same page.
+    const current = outboundTransfers.find(
+      (item) => item.pageId === viewedPageId && item.label === label
+    );
+    void onPublishPages([
+      { bytes, mimeType, label, ...(current ? { replacesPageId: current.pageId } : {}) },
+    ]);
   };
 
   return (
@@ -298,21 +411,80 @@ export function RoomMediaPanel({
         <SinglePhoneCaptureModal
           onCaptured={(draft) => {
             setSinglePhoneOpen(false);
-            onPrivateDraftChange(draft);
+            onDraftsChange((prev) => receiveDraft(prev, draft));
           }}
           onCancel={() => setSinglePhoneOpen(false)}
         />
       )}
 
-      {privateDraft && (
+      {drafts.retake && (
+        <div className="feedback" role="status" data-testid="retake-armed">
+          <p>
+            Your next photo replaces{' '}
+            {drafts.retake.kind === 'page'
+              ? `page ${pageNumber(drafts.retake.pageId) ?? ''}. Other pages and their ink stay as they are.`
+              : 'this draft.'}
+          </p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-compact"
+            onClick={() => onDraftsChange((prev) => ({ ...prev, retake: null }))}
+          >
+            Cancel retake
+          </button>
+        </div>
+      )}
+
+      {reviewing && (
         <PrivateDraftReview
-          draft={privateDraft}
+          key={reviewing.input.draftId}
+          item={reviewing}
+          replacing={replacingLabel()}
+          waitingCount={drafts.incoming.length - 1}
           canShareWithRoom={hasOpenDataChannel}
-          onDiscard={() => onPrivateDraftChange(null)}
-          onShareApproved={(approved) => {
-            onSendPage(approved.bytes, approved.mimeType, approved.label);
-            onPrivateDraftChange(null);
-          }}
+          deckFull={freeSlots <= 0}
+          onDiscard={() => onDraftsChange(dropReviewed)}
+          onShareApproved={(approved) => void shareReviewed(approved)}
+          onAddToTray={(approved, edits) =>
+            onDraftsChange((prev) => acceptReviewed(prev, approved, edits))
+          }
+        />
+      )}
+
+      {drafts.tray.length > 0 && (
+        <DraftTray
+          drafts={drafts.tray}
+          retake={drafts.retake}
+          deckSize={deckSize}
+          freeSlots={freeSlots}
+          canPublish={hasOpenDataChannel}
+          publishing={publishing}
+          pageNumber={pageNumber}
+          onRetake={(draftId) =>
+            onDraftsChange((prev) => ({ ...prev, retake: { kind: 'draft', draftId } }))
+          }
+          onEdit={(draftId) => onDraftsChange((prev) => editDraft(prev, draftId))}
+          onMove={(draftId, delta) => onDraftsChange((prev) => moveDraft(prev, draftId, delta))}
+          onRemove={(draftId) => onDraftsChange((prev) => removeDraft(prev, draftId))}
+          onPublish={() => void publishTray()}
+        />
+      )}
+
+      {deck.length > 0 && (
+        <DeckStrip
+          pages={deck}
+          viewedPageId={viewedPageId}
+          presenterPageId={isHost ? null : presenterPageId}
+          retakePageId={drafts.retake?.kind === 'page' ? drafts.retake.pageId : null}
+          transfers={outboundTransfers}
+          onSelect={onSelectPage}
+          onRetake={(pageId) =>
+            onDraftsChange((prev) => ({ ...prev, retake: { kind: 'page', pageId } }))
+          }
+          onMove={onMovePage}
+          onRemove={onRemovePage}
+          onCloseDeck={onCloseDeck}
+          onRequestMissing={onRequestMissingPage}
         />
       )}
 
@@ -363,9 +535,7 @@ export function RoomMediaPanel({
 
           {pdfPreviewOpen && (
             <PdfPreviewModal
-              page={activeSharedPage}
-              strokes={inkStrokes}
-              summary={pageSummary}
+              pages={deck}
               onClose={() => setPdfPreviewOpen(false)}
             />
           )}
@@ -390,8 +560,8 @@ export function RoomMediaPanel({
         </div>
 
         <p className="panel-note">
-          Capture with this device or pick a photo to review privately (crop, EXIF strip, Ink
-          Boost) before sharing over direct 16 KiB DataChannel chunks.
+          Capture with this device or pick up to {MAX_DECK_PAGES} photos. Review them privately
+          (crop, EXIF strip, Ink Boost) before sharing directly with classmates.
         </p>
 
         <div className="action-row">
@@ -399,6 +569,7 @@ export function RoomMediaPanel({
             ref={fileInputRef}
             type="file"
             accept="image/png,image/jpeg,image/webp"
+            multiple
             className="sr-only"
             onChange={(e) => {
               void handleFileChange(e);
@@ -419,7 +590,7 @@ export function RoomMediaPanel({
             onClick={() => fileInputRef.current?.click()}
             data-testid="pick-page-button"
           >
-            Choose photo
+            Choose photos
           </button>
           <button
             type="button"
@@ -442,9 +613,11 @@ export function RoomMediaPanel({
           <div className="transfer-list" data-testid="outbound-transfers">
             <h3 className="sub-heading">Sent pages</h3>
             {outboundTransfers.map((item) => (
-              <div key={item.pageId} className="transfer-row">
+              <div key={item.key} className="transfer-row">
                 <div className="transfer-meta">
-                  <strong>{item.label}</strong>
+                  <strong>
+                    Page {pageNumber(item.pageId)} · {item.label}
+                  </strong>
                   <span className="muted-text">{formatBytes(item.byteLength)}</span>
                 </div>
                 <div className="recipient-list">
@@ -471,7 +644,7 @@ export function RoomMediaPanel({
                         <button
                           type="button"
                           className="btn btn-secondary btn-compact"
-                          onClick={() => onRetryTransfer(item.pageId, rec.peerId)}
+                          onClick={() => onRetryTransfer(item.key, rec.peerId)}
                           data-testid="retry-transfer-button"
                         >
                           Retry
@@ -495,13 +668,13 @@ export function RoomMediaPanel({
                 data-testid="received-page-card"
               >
                 <img
-                  src={page.objectUrl}
-                  alt={`Shared study page from ${page.fromNickname}`}
+                  src={page.image!.objectUrl}
+                  alt={`Shared study page from ${page.publisherName}`}
                   className="received-image"
                 />
                 <figcaption className="received-caption">
-                  From <strong>{page.fromNickname}</strong> · {formatBytes(page.byteLength)} ·{' '}
-                  {page.receivedAt}
+                  From <strong>{page.publisherName}</strong> · {formatBytes(page.image!.bytes.byteLength)} ·{' '}
+                  {page.image!.receivedAt}
                 </figcaption>
               </figure>
             ))}

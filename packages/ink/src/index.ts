@@ -27,13 +27,30 @@ export {
   type InkChannelMessage,
   type InkStroke,
   type InkTool,
-  type PageActiveMessage,
   type PointerClearMessage,
   type PointerMoveMessage,
   type SharedPageMeta,
   type StrokeCommitMessage,
   type StrokeUndoMessage,
 } from './protocol.js';
+
+export {
+  MAX_DECK_PAGES,
+  MAX_SYNC_STROKE_IDS,
+  StudyDeck,
+  moveItem,
+  pageKey,
+  parseDeckMessage,
+  parsePageKey,
+  type DeckChange,
+  type DeckFocusMessage,
+  type DeckHaveMessage,
+  type DeckMessage,
+  type DeckPage,
+  type DeckStateMessage,
+  type LiveDeskMessage,
+  type StrokeSyncMessage,
+} from './deck.js';
 
 export { InkPageStore, type RemotePointerState } from './store.js';
 

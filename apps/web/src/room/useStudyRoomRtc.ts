@@ -1,27 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BlindPinStore,
   EMPTY_CORRECTION_SUMMARY,
   INK_PROTOCOL_VERSION,
-  InkPageStore,
+  MAX_DECK_PAGES,
+  StudyDeck,
+  pageKey,
   parseBlindPinMessage,
+  parseDeckMessage,
   parseInkMessage,
+  parsePageKey,
   validateAndStampCompanionStroke,
   type BlindAnswerMessage,
+  type BlindPinMessage,
   type BlindPinRoundState,
   type CompanionPointerMessage,
   type CompanionStrokeCommitMessage,
   type CompanionStrokeUndoMessage,
+  type DeckMessage,
+  type DeckPage,
+  type DisplayRotation,
   type InkStroke,
   type LocalBlindPinDraft,
   type PageCorrectionSummary,
   type RemotePointerState,
   type SharedPageMeta,
+  type StrokeCommitMessage,
+  type StrokeUndoMessage,
 } from '@platform-lounge/ink';
 import { MAX_ROOM_PARTICIPANTS, type PeerInfo, type ServerSignalingMessage } from '@platform-lounge/protocol';
 import {
   allLocal,
   DeliveryLedger,
+  LiveDeskBroadcaster,
   studentNeighbors,
   type RelayNotice,
   type Route,
@@ -38,34 +48,45 @@ import {
 import type { ConnectionState, SignalingClient } from '../signaling/client';
 
 const POINTER_TTL_MS = 1800;
+const MAX_DEFERRED_MESSAGES = 1000;
+const THINKING: LocalBlindPinDraft = { lockedStatus: 'thinking' };
 
 export interface RecipientDeliveryState {
   readonly peerId: string;
   readonly nickname: string;
   readonly status: 'sending' | 'delivered' | 'failed';
-  readonly sentChunks: number;
-  readonly totalChunks: number;
   readonly reason?: string;
 }
 
 export interface OutboundTransferView {
+  readonly key: string;
   readonly pageId: string;
   readonly label: string;
-  readonly mimeType: AllowedImageMimeType;
   readonly byteLength: number;
-  readonly bytes: Uint8Array;
   readonly recipients: Record<string, RecipientDeliveryState>;
 }
 
-export interface ReceivedPageView {
-  readonly pageId: string;
-  readonly transferId: string;
+export interface PageImage {
   readonly fromPeerId: string;
-  readonly fromNickname: string;
+  readonly bytes: Uint8Array;
   readonly mimeType: AllowedImageMimeType;
-  readonly byteLength: number;
   readonly objectUrl: string;
   readonly receivedAt: string;
+}
+
+/** One approved page as this student sees it. `image` is null until its photo has arrived. */
+export interface DeckPageView {
+  readonly key: string;
+  readonly pageId: string;
+  readonly meta: SharedPageMeta;
+  readonly fromPeerId: string;
+  readonly isOwn: boolean;
+  readonly publisherName: string;
+  readonly image: PageImage | null;
+  readonly strokes: readonly InkStroke[];
+  readonly summary: PageCorrectionSummary;
+  readonly round: BlindPinRoundState | null;
+  readonly localDraft: LocalBlindPinDraft;
 }
 
 export interface ActiveSharedPageView {
@@ -73,7 +94,29 @@ export interface ActiveSharedPageView {
   readonly objectUrl: string;
   readonly bytes: Uint8Array;
   readonly mimeType: AllowedImageMimeType;
+}
+
+export interface PublishItem {
+  readonly bytes: Uint8Array;
+  readonly mimeType: string;
   readonly label: string;
+  /** Replaces the photo of this published page instead of adding a page. */
+  readonly replacesPageId?: string;
+}
+
+export type LiveDeskSource = 'phone' | 'camera';
+
+export interface OwnLiveDesk {
+  readonly source: LiveDeskSource;
+  readonly pausedNames: readonly string[];
+  readonly captureHeight: 360 | 720 | 1080;
+}
+
+export interface RemoteLiveDesk {
+  readonly peerId: string;
+  readonly nickname: string;
+  readonly rotation: DisplayRotation;
+  readonly paused: boolean;
 }
 
 export interface UseStudyRoomRtcOptions {
@@ -85,6 +128,14 @@ export interface UseStudyRoomRtcOptions {
   readonly peers: readonly PeerInfo[];
   readonly signalingConnectionState: ConnectionState;
   readonly clientRef: React.MutableRefObject<SignalingClient | null>;
+}
+
+type PageMessage = BlindPinMessage | StrokeCommitMessage | StrokeUndoMessage;
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
 
 function makeShortId(prefix: string): string {
@@ -153,57 +204,51 @@ export function useStudyRoomRtc({
   const [routes, setRoutes] = useState<Record<string, Route>>({});
   const [relayNotices, setRelayNotices] = useState<Record<string, RelayNotice | null>>({});
   const [votes, setVotes] = useState<Record<string, number>>({});
-  const ledger = useRef(new DeliveryLedger());
-  const earlyAnswers = useRef(new Map<string, BlindAnswerMessage>());
+  // Approved pages, their ink and notes stay in memory while links and sockets come and go.
+  const deckRef = useRef(new StudyDeck());
+  const imagesRef = useRef(new Map<string, PageImage>());
+  const deferredRef = useRef<{ peerId: string; raw: string }[]>([]);
+  const [deck, setDeck] = useState<readonly DeckPageView[]>([]);
+  const [viewedPageId, setViewedPageId] = useState<string | null>(null);
+  const [presenterPageId, setPresenterPageId] = useState<string | null>(null);
+  const [remotePointers, setRemotePointers] = useState<readonly RemotePointerState[]>([]);
+  const viewedRef = useRef<string | null>(null);
+  const viewedIndexRef = useRef(0);
+  // New pages open by themselves only until the student picks a page.
+  const navigatedRef = useRef(false);
+  const autoOpenRef = useRef<string | null>(null);
 
   const [outboundTransfers, setOutboundTransfers] = useState<readonly OutboundTransferView[]>([]);
-  const [receivedPages, setReceivedPages] = useState<readonly ReceivedPageView[]>([]);
   const [transferError, setTransferError] = useState<string | null>(null);
+  const ledger = useRef(new DeliveryLedger());
+  const queuesRef = useRef(new Map<string, Promise<unknown>>());
+  const inFlightRef = useRef(new Map<string, { key: string; transferId: string }>());
+  const heldRef = useRef(new Map<string, ReadonlySet<string>>());
+  const openTransfersRef = useRef(new Set<string>());
+  const earlyAnswers = useRef(new Map<string, BlindAnswerMessage>());
 
-  // Phase 4A shared page + ink state
-  const [activeSharedPage, setActiveSharedPage] = useState<ActiveSharedPageView | null>(null);
-  const [inkStrokes, setInkStrokes] = useState<readonly InkStroke[]>([]);
-  const [remotePointers, setRemotePointers] = useState<readonly RemotePointerState[]>([]);
-
-  // Phase 4C Blind Pin & revision summary state
-  const [blindRound, setBlindRound] = useState<BlindPinRoundState | null>(null);
-  const [blindLocalDraft, setBlindLocalDraft] = useState<LocalBlindPinDraft>({
-    lockedStatus: 'thinking',
-  });
-  const [pageSummary, setPageSummary] = useState<PageCorrectionSummary>({
-    ...EMPTY_CORRECTION_SUMMARY,
-  });
+  const [liveDesk, setLiveDesk] = useState<OwnLiveDesk | null>(null);
+  const [liveNotice, setLiveNotice] = useState<string | null>(null);
+  const [remoteLives, setRemoteLives] = useState<Readonly<Record<string, RemoteLiveDesk>>>({});
+  const [liveStreams, setLiveStreams] = useState<Record<string, MediaStream>>({});
+  const remoteLivesRef = useRef<Readonly<Record<string, RemoteLiveDesk>>>({});
+  const liveRef = useRef<{ source: LiveDeskSource; rotation: DisplayRotation; paused: readonly string[] } | null>(null);
+  const broadcasterRef = useRef<LiveDeskBroadcaster | null>(null);
 
   const peersMapRef = useRef<Map<string, PeerInfo>>(new Map());
+  const namesRef = useRef(new Map<string, string>());
+  const hostIdRef = useRef<string | null>(null);
   const connectionsRef = useRef<Map<string, StudyPeerConnection>>(new Map());
+  const linkStatesRef = useRef(new Map<string, PeerConnectionState>());
   const transfersRef = useRef<Map<string, PageTransferSession>>(new Map());
   const inkChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const pointerChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
-  // Reliable ink can arrive while the still is decoding or awaiting a targeted retry.
-  const pendingInk = useRef<InkPageStore>(new InkPageStore());
-  const inkStoreRef = useRef<InkPageStore>(new InkPageStore());
-  const blindPinStoreRef = useRef<BlindPinStore>(new BlindPinStore());
   const activePeerIdRef = useRef<string | null>(activePeerId);
   activePeerIdRef.current = activePeerId;
-  const pageRevisionRef = useRef<number>(0);
-  const activeSharedPageRef = useRef<ActiveSharedPageView | null>(null);
-  const receivedPageCacheRef = useRef<
-    Map<
-      string,
-      {
-        bytes: Uint8Array;
-        mimeType: AllowedImageMimeType;
-        objectUrl: string;
-        width: number;
-        height: number;
-        label: string;
-      }
-    >
-  >(new Map());
-  const pendingPageActiveRef = useRef<Map<string, SharedPageMeta>>(new Map());
+  const isHostRef = useRef(isHost);
+  isHostRef.current = isHost;
   const localAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const isMutedRef = useRef(true);
-  const objectUrlsRef = useRef<string[]>([]);
   const prevSigStateRef = useRef<ConnectionState>(signalingConnectionState);
 
   // Each participant knows only their incident edges. Share a short-lived aggregate
@@ -241,41 +286,43 @@ export function useStudyRoomRtc({
     const nextMap = new Map<string, PeerInfo>();
     for (const peer of peers) {
       nextMap.set(peer.peerId, peer);
+      namesRef.current.set(peer.peerId, peer.nickname);
+      if (peer.role === 'host') hostIdRef.current = peer.peerId;
     }
     peersMapRef.current = nextMap;
     setVotes({});
   }, [peers]);
 
-  const syncInkStateFromStore = useCallback(() => {
-    setInkStrokes(inkStoreRef.current.getStrokes());
-    setRemotePointers(inkStoreRef.current.getRemotePointers());
-  }, []);
+  const nameOf = (peerId: string) => namesRef.current.get(peerId) ?? 'Classmate';
 
-  const syncBlindStateFromStore = useCallback(() => {
-    setBlindRound(blindPinStoreRef.current.getRound());
-    setBlindLocalDraft(blindPinStoreRef.current.getLocalDraft());
-    setPageSummary(blindPinStoreRef.current.getSummary());
-  }, []);
-
-  const activateSharedPage = useCallback(
-    (next: ActiveSharedPageView) => {
-      if (next.meta.roomEpoch !== roomEpoch || next.meta.pageRevision < pageRevisionRef.current) return;
-      earlyAnswers.current.clear();
-      activeSharedPageRef.current = next;
-      if (pendingInk.current.getActivePage()?.pageId === next.meta.pageId &&
-          pendingInk.current.getActivePage()?.pageRevision === next.meta.pageRevision) {
-        inkStoreRef.current = pendingInk.current;
-        pendingInk.current = new InkPageStore();
-      } else {
-        inkStoreRef.current.setActivePage(next.meta);
-      }
-      blindPinStoreRef.current.setActivePage(next.meta);
-      setActiveSharedPage(next);
-      syncInkStateFromStore();
-      syncBlindStateFromStore();
-    },
-    [roomEpoch, syncBlindStateFromStore, syncInkStateFromStore]
+  const viewedPage = useCallback(
+    (): DeckPage | null => (viewedRef.current ? deckRef.current.get(viewedRef.current) : null),
+    []
   );
+
+  /** Copies the deck stores into React state. */
+  const refresh = useCallback(() => {
+    setDeck(
+      deckRef.current.list(hostIdRef.current).map((page) => {
+        const key = pageKey(page.meta);
+        const image = imagesRef.current.get(key);
+        return {
+          key,
+          pageId: page.meta.pageId,
+          meta: page.meta,
+          fromPeerId: page.publisherId,
+          isOwn: page.publisherId === activePeerIdRef.current,
+          publisherName: nameOf(page.publisherId),
+          image: image?.fromPeerId === page.publisherId ? image : null,
+          strokes: page.ink.getStrokes(),
+          summary: page.blind.getSummary(),
+          round: page.blind.getRound(),
+          localDraft: page.blind.getLocalDraft(),
+        };
+      })
+    );
+    setRemotePointers(viewedPage()?.ink.getRemotePointers() ?? []);
+  }, [viewedPage]);
 
   // Prune expired remote pointers while any are visible.
   useEffect(() => {
@@ -283,28 +330,33 @@ export function useStudyRoomRtc({
       return;
     }
     const id = setInterval(() => {
-      if (inkStoreRef.current.pruneExpiredPointers(Date.now(), POINTER_TTL_MS)) {
-        setRemotePointers(inkStoreRef.current.getRemotePointers());
+      const ink = viewedPage()?.ink;
+      if (ink?.pruneExpiredPointers(Date.now(), POINTER_TTL_MS)) {
+        setRemotePointers(ink.getRemotePointers());
       }
     }, 400);
     return () => clearInterval(id);
-  }, [remotePointers.length]);
+  }, [remotePointers.length, viewedPage]);
 
-  const broadcastOnInkChannels = useCallback((payload: unknown) => {
-    const raw = JSON.stringify(payload);
-    for (const channel of inkChannelsRef.current.values()) {
-      if (channel.readyState === 'open') {
-        try {
-          channel.send(raw);
-        } catch {
-          // Ignore transient send errors on closing channel.
-        }
-      }
+  const sendInk = useCallback((peerId: string, payload: object) => {
+    const channel = inkChannelsRef.current.get(peerId);
+    if (channel?.readyState !== 'open') return;
+    try {
+      channel.send(JSON.stringify({ v: INK_PROTOCOL_VERSION, ...payload }));
+    } catch {
+      // The channel is closing. Its pages and ink are synced again when a link reopens.
     }
   }, []);
 
-  const broadcastOnPointerChannels = useCallback((payload: unknown) => {
-    const raw = JSON.stringify(payload);
+  const broadcastOnInkChannels = useCallback(
+    (payload: object) => {
+      for (const peerId of inkChannelsRef.current.keys()) sendInk(peerId, payload);
+    },
+    [sendInk]
+  );
+
+  const broadcastOnPointerChannels = useCallback((payload: object) => {
+    const raw = JSON.stringify({ v: INK_PROTOCOL_VERSION, ...payload });
     for (const channel of pointerChannelsRef.current.values()) {
       if (channel.readyState === 'open') {
         try {
@@ -316,294 +368,553 @@ export function useStudyRoomRtc({
     }
   }, []);
 
+  // --- Live desk -----------------------------------------------------------------------------
+
+  /** Detaches the camera from every classmate first, then tells them. Safe to call twice. */
+  const stopLiveDesk = useCallback(
+    (notice: string | null = null) => {
+      const live = liveRef.current;
+      if (!live) return;
+      liveRef.current = null;
+      broadcasterRef.current?.stop();
+      broadcastOnInkChannels({
+        type: 'live-desk',
+        roomEpoch,
+        active: false,
+        paused: false,
+        rotation: live.rotation,
+      });
+      setLiveDesk(null);
+      setLiveNotice(notice);
+    },
+    [broadcastOnInkChannels, roomEpoch]
+  );
+  const stopLiveDeskRef = useRef(stopLiveDesk);
+  stopLiveDeskRef.current = stopLiveDesk;
+
+  const sendLiveState = useCallback(
+    (peerId: string) => {
+      const live = liveRef.current;
+      if (!live) return;
+      sendInk(peerId, {
+        type: 'live-desk',
+        roomEpoch,
+        active: true,
+        paused: live.paused.includes(peerId),
+        rotation: live.rotation,
+      });
+    },
+    [roomEpoch, sendInk]
+  );
+
+  /** Returns an error message when the live desk cannot start. */
+  const startLiveDesk = useCallback(
+    (source: LiveDeskSource, track: MediaStreamTrack, rotation: DisplayRotation): string | null => {
+      const other = Object.values(remoteLivesRef.current)[0];
+      if (other) return `${other.nickname} is already sharing a live desk. Only one can be live.`;
+      const broadcaster = new LiveDeskBroadcaster((status) => {
+        const live = liveRef.current;
+        if (!live || broadcasterRef.current !== broadcaster) return;
+        if (status.allPaused) {
+          stopLiveDeskRef.current(
+            'Live desk stopped because the connection or this device could not keep up. Voice was kept first. Share a still page instead.'
+          );
+          return;
+        }
+        const changed = status.pausedPeerIds.filter((id) => !live.paused.includes(id));
+        live.paused = status.pausedPeerIds;
+        changed.forEach(sendLiveState);
+        setLiveDesk({
+          source: live.source,
+          pausedNames: status.pausedPeerIds.map(nameOf),
+          captureHeight: status.captureHeight,
+        });
+      });
+      stopLiveDeskRef.current();
+      // Classmates get a copy of the phone's track, so ending theirs keeps the private preview.
+      broadcaster.start(source === 'phone' ? track.clone() : track);
+      broadcasterRef.current = broadcaster;
+      liveRef.current = { source, rotation, paused: [] };
+      track.addEventListener(
+        'ended',
+        () => {
+          if (broadcasterRef.current === broadcaster) {
+            stopLiveDeskRef.current('Live desk stopped because the camera closed.');
+          }
+        },
+        { once: true }
+      );
+      for (const [peerId, channel] of inkChannelsRef.current) {
+        const link = connectionsRef.current.get(peerId);
+        if (link && channel.readyState === 'open') broadcaster.addLink(peerId, link);
+        sendLiveState(peerId);
+      }
+      setLiveNotice(null);
+      setLiveDesk({ source, pausedNames: [], captureHeight: 720 });
+      return null;
+    },
+    [sendLiveState]
+  );
+
+  const setLiveDeskRotation = useCallback(
+    (rotation: DisplayRotation) => {
+      if (!liveRef.current || liveRef.current.rotation === rotation) return;
+      liveRef.current.rotation = rotation;
+      for (const peerId of inkChannelsRef.current.keys()) sendLiveState(peerId);
+    },
+    [sendLiveState]
+  );
+
+  const updateRemoteLives = useCallback((next: Readonly<Record<string, RemoteLiveDesk>>) => {
+    remoteLivesRef.current = next;
+    setRemoteLives(next);
+  }, []);
+
+  // --- Deck and page delivery ----------------------------------------------------------------
+
+  const sendFocus = useCallback(
+    (peerIds: Iterable<string>) => {
+      if (!isHostRef.current) return;
+      const openRounds = deckRef.current
+        .list()
+        .map((page) => page.blind.getRound())
+        .filter((round) => round?.phase === 'collecting')
+        .map((round) => round!.roundId);
+      for (const peerId of peerIds) {
+        sendInk(peerId, { type: 'deck-focus', roomEpoch, pageId: viewedRef.current, openRounds });
+      }
+    },
+    [roomEpoch, sendInk]
+  );
+
+  const showPage = useCallback(
+    (pageId: string | null) => {
+      viewedRef.current = pageId;
+      viewedIndexRef.current = Math.max(
+        0,
+        deckRef.current.list(hostIdRef.current).findIndex((p) => p.meta.pageId === pageId)
+      );
+      setViewedPageId(pageId);
+      sendFocus(inkChannelsRef.current.keys());
+      refresh();
+    },
+    [refresh, sendFocus]
+  );
+
+  const selectPage = useCallback(
+    (pageId: string) => {
+      if (!deckRef.current.get(pageId)) return;
+      navigatedRef.current = true;
+      showPage(pageId);
+    },
+    [showPage]
+  );
+
+  const sendDeckState = useCallback(
+    (peerIds: Iterable<string>, sync: boolean) => {
+      const me = activePeerIdRef.current;
+      if (!me) return;
+      const pages = deckRef.current.ownPages(me).map((page) => page.meta);
+      for (const peerId of peerIds) sendInk(peerId, { type: 'deck-state', roomEpoch, sync, pages });
+    },
+    [roomEpoch, sendInk]
+  );
+
+  const setRecipient = useCallback(
+    (key: string, peerId: string, status: RecipientDeliveryState['status'], reason?: string) => {
+      setOutboundTransfers((prev) =>
+        prev.map((item) =>
+          item.key === key
+            ? {
+                ...item,
+                recipients: {
+                  ...item.recipients,
+                  [peerId]: { peerId, nickname: nameOf(peerId), status, reason },
+                },
+              }
+            : item
+        )
+      );
+    },
+    []
+  );
+
+  const isCurrentKey = useCallback((key: string) => {
+    const parsed = parsePageKey(key);
+    const page = parsed && deckRef.current.get(parsed.pageId);
+    return Boolean(page && page.meta.pageRevision === parsed.pageRevision);
+  }, []);
+
+  const attemptTransfer = useCallback(
+    async (key: string, peerId: string) => {
+      const image = imagesRef.current.get(key);
+      // A retake or removal while this page waited in the queue.
+      if (!image || !isCurrentKey(key)) return false;
+      const session = transfersRef.current.get(peerId);
+      if (!session) {
+        setRecipient(key, peerId, 'failed', 'channel_not_open');
+        return false;
+      }
+      const transferId = makeShortId('tx');
+      inFlightRef.current.set(peerId, { key, transferId });
+      const result = await session
+        .sendPage({ transferId, pageId: key, mimeType: image.mimeType, bytes: image.bytes })
+        .catch(() => ({ status: 'failed' as const, reason: 'send_failed' }));
+      if (inFlightRef.current.get(peerId)?.transferId === transferId) {
+        inFlightRef.current.delete(peerId);
+      }
+      setRecipient(key, peerId, result.status, result.reason);
+      return result.status === 'delivered';
+    },
+    [isCurrentKey, setRecipient]
+  );
+
+  /** One page at a time per classmate, so early pages finish first on a slow link. */
+  const sendToRecipient = useCallback(
+    (key: string, peerId: string) =>
+      ledger.current.deliver(key, peerId, () => {
+        setRecipient(key, peerId, 'sending');
+        const previous = queuesRef.current.get(peerId) ?? Promise.resolve();
+        const run = previous.then(() => attemptTransfer(key, peerId));
+        queuesRef.current.set(peerId, run.catch(() => undefined));
+        return run;
+      }),
+    [attemptTransfer, setRecipient]
+  );
+
+  /** Sends one classmate only the pages they reported missing, once their channel is open. */
+  const recoverMissing = useCallback(
+    (peerId: string) => {
+      const held = heldRef.current.get(peerId);
+      const me = activePeerIdRef.current;
+      if (!held || !me || !openTransfersRef.current.has(peerId)) return;
+      heldRef.current.delete(peerId);
+      for (const page of deckRef.current.ownPages(me)) {
+        const key = pageKey(page.meta);
+        ledger.current.reconcile(key, peerId, held.has(key));
+        if (held.has(key)) setRecipient(key, peerId, 'delivered');
+        else void sendToRecipient(key, peerId);
+      }
+    },
+    [sendToRecipient, setRecipient]
+  );
+
+  const sendHave = useCallback(
+    (publisherId: string) => {
+      const keys = deckRef.current
+        .ownPages(publisherId)
+        .map((page) => pageKey(page.meta))
+        .filter((key) => imagesRef.current.get(key)?.fromPeerId === publisherId);
+      sendInk(publisherId, { type: 'deck-have', roomEpoch, keys });
+    },
+    [roomEpoch, sendInk]
+  );
+
+  const requestMissingPage = useCallback(
+    (pageId: string) => {
+      const page = deckRef.current.get(pageId);
+      if (page) sendHave(page.publisherId);
+    },
+    [sendHave]
+  );
+
+  const openNewPage = useCallback(() => {
+    const pageId = autoOpenRef.current;
+    const page = pageId ? deckRef.current.get(pageId) : null;
+    if (!page || !imagesRef.current.has(pageKey(page.meta))) return;
+    autoOpenRef.current = null;
+    if (!navigatedRef.current) showPage(pageId);
+  }, [showPage]);
+
+  const replayRef = useRef<(peerId: string, raw: string) => void>(() => undefined);
+
+  /** Drops photos and transfers of replaced or removed pages and keeps a valid page open. */
+  const settleDeck = useCallback(
+    (removed: readonly string[] = []) => {
+      const orphans: string[] = [];
+      for (const [key, image] of imagesRef.current) {
+        const parsed = parsePageKey(key)!;
+        const page = deckRef.current.get(parsed.pageId);
+        if (!page && !removed.includes(parsed.pageId)) orphans.push(key);
+        else if (!page || page.meta.pageRevision > parsed.pageRevision) {
+          imagesRef.current.delete(key);
+          // Let the current frame finish with the old picture before releasing it.
+          setTimeout(() => URL.revokeObjectURL(image.objectUrl), 2000);
+        }
+      }
+      for (const key of orphans.slice(0, -MAX_DECK_PAGES)) {
+        URL.revokeObjectURL(imagesRef.current.get(key)!.objectUrl);
+        imagesRef.current.delete(key);
+      }
+      for (const [peerId, { key, transferId }] of inFlightRef.current) {
+        if (!isCurrentKey(key)) transfersRef.current.get(peerId)?.abortTransfer(transferId, 'superseded');
+      }
+      setOutboundTransfers((prev) => prev.filter((item) => isCurrentKey(item.key)));
+
+      const deferred = deferredRef.current;
+      deferredRef.current = [];
+      for (const { peerId, raw } of deferred) replayRef.current(peerId, raw);
+
+      if (!viewedPage()) {
+        const list = deckRef.current.list(hostIdRef.current);
+        showPage(list[Math.min(viewedIndexRef.current, list.length - 1)]?.meta.pageId ?? null);
+      }
+      refresh();
+    },
+    [isCurrentKey, refresh, showPage, viewedPage]
+  );
+
+  const handleDeckMessage = useCallback(
+    (remotePeerId: string, msg: Exclude<DeckMessage, { type: 'stroke-sync' }>) => {
+      if (msg.type === 'deck-state') {
+        const change = deckRef.current.applyState(remotePeerId, msg.pages);
+        if (change.added[0]) autoOpenRef.current = change.added[0];
+        settleDeck(change.removed);
+        openNewPage();
+        if (msg.sync) sendHave(remotePeerId);
+      } else if (msg.type === 'deck-have') {
+        heldRef.current.set(remotePeerId, new Set(msg.keys));
+        recoverMissing(remotePeerId);
+      } else if (msg.type === 'deck-focus') {
+        if (peersMapRef.current.get(remotePeerId)?.role !== 'host') return;
+        setPresenterPageId(msg.pageId);
+        for (const page of deckRef.current.list()) page.blind.dropClosedRound(msg.openRounds);
+        refresh();
+      } else {
+        if (!msg.active) {
+          updateRemoteLives(without(remoteLivesRef.current, remotePeerId));
+          return;
+        }
+        // One featured stream: if two students start together, everyone keeps the same one.
+        if (liveRef.current && remotePeerId < activePeerIdRef.current!) {
+          stopLiveDeskRef.current(`${nameOf(remotePeerId)} started a live desk at the same time, so yours stopped.`);
+        }
+        updateRemoteLives({
+          ...remoteLivesRef.current,
+          [remotePeerId]: {
+            peerId: remotePeerId,
+            nickname: nameOf(remotePeerId),
+            rotation: msg.rotation,
+            paused: msg.paused,
+          },
+        });
+      }
+    },
+    [openNewPage, recoverMissing, refresh, sendHave, settleDeck, updateRemoteLives]
+  );
+
+  const handleBlindMessage = useCallback(
+    (page: DeckPage, remotePeerId: string, msg: BlindPinMessage) => {
+      const { blind } = page;
+      switch (msg.type) {
+        case 'blind-round-start':
+          if (peersMapRef.current.get(remotePeerId)?.role === 'host') {
+            blind.applyRoundStart(msg, remotePeerId);
+          }
+          break;
+        case 'blind-status':
+          blind.applyPeerStatus(msg, remotePeerId);
+          break;
+        case 'blind-reveal':
+          if (blind.applyReveal(msg, remotePeerId)) {
+            // Answers on another edge may beat the host's reveal. Never display them early.
+            for (const [id, answer] of earlyAnswers.current) {
+              if (answer.roundId !== msg.roundId) continue;
+              blind.applyRevealedAnswer(answer, answer.peerId);
+              earlyAnswers.current.delete(id);
+            }
+            const answer = blind.buildLocalAnswerMessage(activePeerIdRef.current ?? '');
+            if (answer) broadcastOnInkChannels(answer);
+          }
+          break;
+        case 'blind-answer': {
+          const round = blind.getRound();
+          if (round?.phase === 'collecting' && round.roundId === msg.roundId && msg.peerId === remotePeerId) {
+            earlyAnswers.current.set(`${msg.roundId}:${remotePeerId}`, msg);
+            return;
+          }
+          blind.applyRevealedAnswer(msg, remotePeerId);
+          break;
+        }
+        case 'blind-round-end':
+          blind.applyRoundEnd(msg, remotePeerId);
+          break;
+        case 'blind-summary-update':
+          blind.applySummaryUpdate(msg);
+      }
+      refresh();
+    },
+    [broadcastOnInkChannels, refresh]
+  );
+
+  const handleInkMessage = useCallback(
+    (remotePeerId: string, raw: string) => {
+      const deckMsg = parseDeckMessage(raw);
+      if (deckMsg && deckMsg.roomEpoch !== roomEpoch) return;
+      if (deckMsg && deckMsg.type !== 'stroke-sync') {
+        handleDeckMessage(remotePeerId, deckMsg);
+        return;
+      }
+      const inkMsg = deckMsg ? null : (parseBlindPinMessage(raw) ?? parseInkMessage(raw));
+      const msg = deckMsg ?? inkMsg;
+      if (!msg || msg.type === 'pointer-move' || msg.type === 'pointer-clear') return;
+
+      const page = deckRef.current.get(msg.pageId);
+      if (!page || page.meta.pageRevision < msg.pageRevision) {
+        // A classmate's ink can beat the publisher's page list. Apply it once the page is known.
+        deferredRef.current.push({ peerId: remotePeerId, raw });
+        if (deferredRef.current.length > MAX_DEFERRED_MESSAGES) deferredRef.current.shift();
+        return;
+      }
+      if (msg.type === 'stroke-sync') {
+        if (page.meta.pageRevision === msg.pageRevision) {
+          page.ink.retainAuthorStrokes(remotePeerId, msg.strokeIds);
+          refresh();
+        }
+        return;
+      }
+      const pageMsg: PageMessage = msg;
+      if (pageMsg.type !== 'stroke-commit' && pageMsg.type !== 'stroke-undo') {
+        handleBlindMessage(page, remotePeerId, pageMsg);
+        return;
+      }
+      if (page.blind.isPublicInkLocked()) return;
+      // Stamp remotePeerId so a peer cannot spoof another student's authorPeerId.
+      const applied =
+        pageMsg.type === 'stroke-commit'
+          ? page.ink.applyStrokeCommit({
+              ...pageMsg,
+              stroke: { ...pageMsg.stroke, authorPeerId: remotePeerId },
+            })
+          : page.ink.applyStrokeUndo({ ...pageMsg, authorPeerId: remotePeerId });
+      if (applied) refresh();
+    },
+    [handleBlindMessage, handleDeckMessage, refresh, roomEpoch]
+  );
+  replayRef.current = handleInkMessage;
+
+  /**
+   * Runs when a link opens or recovers. Sends this student's page list, strokes and notes.
+   * The other end answers with the photos it holds, so only missing ones are sent again.
+   */
+  const syncPeer = useCallback(
+    (peerId: string) => {
+      const me = activePeerIdRef.current;
+      if (!me || inkChannelsRef.current.get(peerId)?.readyState !== 'open') return;
+      sendDeckState([peerId], true);
+      sendFocus([peerId]);
+      for (const page of deckRef.current.list(hostIdRef.current)) {
+        const { roomEpoch: epoch, pageId, pageRevision } = page.meta;
+        const envelope = { roomEpoch: epoch, pageId, pageRevision };
+        const own = page.ink.getStrokes().filter((stroke) => stroke.authorPeerId === me);
+        for (const stroke of own) sendInk(peerId, { type: 'stroke-commit', ...envelope, stroke });
+        sendInk(peerId, { type: 'stroke-sync', ...envelope, strokeIds: own.map((s) => s.strokeId) });
+        if (page.blind.hasNotes()) {
+          sendInk(peerId, {
+            type: 'blind-summary-update',
+            ...envelope,
+            summary: page.blind.getSummary(),
+            sync: true,
+          });
+        }
+      }
+      const link = connectionsRef.current.get(peerId);
+      if (liveRef.current && link) {
+        broadcasterRef.current?.addLink(peerId, link);
+        sendLiveState(peerId);
+      }
+    },
+    [sendDeckState, sendFocus, sendInk, sendLiveState]
+  );
+
   const attachInkChannel = useCallback(
     (remotePeerId: string, channel: RTCDataChannel) => {
       inkChannelsRef.current.set(remotePeerId, channel);
-
-      const syncActivePageOnOpen = () => {
-        if (channel.readyState !== 'open') {
-          return;
-        }
-        const current = activeSharedPageRef.current;
-        if (current) {
-          channel.send(
-            JSON.stringify({
-              v: INK_PROTOCOL_VERSION,
-              type: 'page-active',
-              roomEpoch: current.meta.roomEpoch,
-              pageId: current.meta.pageId,
-              pageRevision: current.meta.pageRevision,
-              width: current.meta.width,
-              height: current.meta.height,
-              orientation: current.meta.orientation,
-            })
-          );
-          for (const stroke of inkStoreRef.current.getStrokes()) {
-            if (stroke.authorPeerId !== activePeerIdRef.current) continue;
-            channel.send(
-              JSON.stringify({
-                v: INK_PROTOCOL_VERSION,
-                type: 'stroke-commit',
-                roomEpoch: current.meta.roomEpoch,
-                pageId: current.meta.pageId,
-                pageRevision: current.meta.pageRevision,
-                stroke,
-              })
-            );
-          }
-        }
-      };
-
       const onMessage = (event: MessageEvent<unknown>) => {
-        if (typeof event.data !== 'string') {
+        if (typeof event.data !== 'string' || inkChannelsRef.current.get(remotePeerId) !== channel) {
           return;
         }
-
-        if (inkChannelsRef.current.get(remotePeerId) !== channel) return;
         if (event.data === 'nonlocal' || event.data.startsWith('local:')) {
           const matches = event.data === 'local:' + [...peersMapRef.current.keys()].sort().join(',');
           setVotes((prev) => ({ ...prev, [remotePeerId]: matches ? performance.now() + 5000 : 0 }));
           return;
         }
-
-        // First check Phase 4C Blind Pin messages on the reliable `study-ink` channel.
-        const blindMsg = parseBlindPinMessage(event.data);
-        if (blindMsg) {
-          if (blindMsg.type === 'blind-round-start') {
-            if (peersMapRef.current.get(remotePeerId)?.role !== 'host') return;
-            if (blindPinStoreRef.current.applyRoundStart(blindMsg, remotePeerId)) {
-              earlyAnswers.current.clear();
-              syncBlindStateFromStore();
-            }
-          } else if (blindMsg.type === 'blind-status') {
-            if (blindPinStoreRef.current.applyPeerStatus(blindMsg, remotePeerId)) {
-              syncBlindStateFromStore();
-            }
-          } else if (blindMsg.type === 'blind-reveal') {
-            if (blindPinStoreRef.current.applyReveal(blindMsg, remotePeerId)) {
-              // Answers on another edge may beat the host's reveal. Never display them early.
-              for (const [id, answer] of earlyAnswers.current) {
-                blindPinStoreRef.current.applyRevealedAnswer(answer, id);
-              }
-              earlyAnswers.current.clear();
-              const myId = activePeerIdRef.current;
-              if (myId) {
-                const answerMsg = blindPinStoreRef.current.buildLocalAnswerMessage(myId);
-                if (answerMsg) {
-                  broadcastOnInkChannels(answerMsg);
-                }
-              }
-              syncBlindStateFromStore();
-            }
-          } else if (blindMsg.type === 'blind-answer') {
-            const round = blindPinStoreRef.current.getRound();
-            if (round?.phase === 'collecting' && round.roundId === blindMsg.roundId &&
-                blindMsg.peerId === remotePeerId) {
-              earlyAnswers.current.set(remotePeerId, blindMsg);
-            } else if (blindPinStoreRef.current.applyRevealedAnswer(blindMsg, remotePeerId)) {
-              syncBlindStateFromStore();
-            }
-          } else if (blindMsg.type === 'blind-round-end') {
-            if (blindPinStoreRef.current.applyRoundEnd(blindMsg, remotePeerId)) {
-              syncBlindStateFromStore();
-            }
-          } else if (blindMsg.type === 'blind-summary-update') {
-            if (blindPinStoreRef.current.applySummaryUpdate(blindMsg)) {
-              syncBlindStateFromStore();
-            }
-          }
-          return;
-        }
-
-        const msg = parseInkMessage(event.data);
-        if (!msg) {
-          return;
-        }
-
-        if (msg.type === 'page-active') {
-          if (msg.roomEpoch !== roomEpoch || msg.pageRevision < pageRevisionRef.current) return;
-          const meta: SharedPageMeta = {
-            roomEpoch: msg.roomEpoch,
-            pageId: msg.pageId,
-            pageRevision: msg.pageRevision,
-            width: msg.width,
-            height: msg.height,
-            orientation: msg.orientation,
-          };
-          if (activeSharedPageRef.current?.meta.pageId !== meta.pageId) {
-            pendingInk.current.setActivePage(meta);
-          }
-          pendingPageActiveRef.current.set(meta.pageId, meta);
-          pageRevisionRef.current = Math.max(pageRevisionRef.current, meta.pageRevision);
-          const cached = receivedPageCacheRef.current.get(meta.pageId);
-          if (cached) {
-            const currentMeta = activeSharedPageRef.current?.meta;
-            const samePage =
-              currentMeta &&
-              currentMeta.pageId === meta.pageId &&
-              currentMeta.pageRevision === meta.pageRevision;
-            if (!samePage) {
-              activateSharedPage({
-                meta,
-                objectUrl: cached.objectUrl,
-                bytes: cached.bytes,
-                mimeType: cached.mimeType,
-                label: cached.label,
-              });
-            }
-          }
-          return;
-        }
-
-        if (msg.type === 'stroke-commit') {
-          if (blindPinStoreRef.current.isPublicInkLocked()) {
-            return;
-          }
-          // Stamp remotePeerId so a peer cannot spoof another student's authorPeerId.
-          const stampedMsg = {
-            ...msg,
-            stroke: {
-              ...msg.stroke,
-              authorPeerId: remotePeerId,
-            },
-          };
-          if (pendingInk.current.applyStrokeCommit(stampedMsg)) return;
-          if (inkStoreRef.current.applyStrokeCommit(stampedMsg)) {
-            syncInkStateFromStore();
-          }
-          return;
-        }
-
-        if (msg.type === 'stroke-undo') {
-          if (blindPinStoreRef.current.isPublicInkLocked()) {
-            return;
-          }
-          const undo = { ...msg, authorPeerId: remotePeerId };
-          if (pendingInk.current.applyStrokeUndo(undo)) return;
-          if (inkStoreRef.current.applyStrokeUndo(undo)) {
-            syncInkStateFromStore();
-          }
-        }
+        handleInkMessage(remotePeerId, event.data);
       };
-
-      channel.addEventListener('open', syncActivePageOnOpen);
+      channel.addEventListener('open', () => syncPeer(remotePeerId));
       channel.addEventListener('message', onMessage);
-      syncActivePageOnOpen();
+      syncPeer(remotePeerId);
     },
-    [activateSharedPage, broadcastOnInkChannels, roomEpoch, syncBlindStateFromStore, syncInkStateFromStore]
+    [handleInkMessage, syncPeer]
   );
 
-  const attachPointerChannel = useCallback(
-    (remotePeerId: string, channel: RTCDataChannel) => {
-      pointerChannelsRef.current.set(remotePeerId, channel);
-      const onMessage = (event: MessageEvent<unknown>) => {
-        if (typeof event.data !== 'string') {
-          return;
-        }
-        const msg = parseInkMessage(event.data);
-        if (!msg) {
-          return;
-        }
-        if (msg.type === 'pointer-move') {
-          const nickname = peersMapRef.current.get(remotePeerId)?.nickname ?? msg.nickname;
-          if (
-            inkStoreRef.current.applyPointerMove({
+  const attachPointerChannel = useCallback((remotePeerId: string, channel: RTCDataChannel) => {
+    pointerChannelsRef.current.set(remotePeerId, channel);
+    channel.addEventListener('message', (event: MessageEvent<unknown>) => {
+      const msg = typeof event.data === 'string' ? parseInkMessage(event.data) : null;
+      if (msg?.type !== 'pointer-move' && msg?.type !== 'pointer-clear') return;
+      const ink = deckRef.current.get(msg.pageId)?.ink;
+      const changed =
+        msg.type === 'pointer-move'
+          ? ink?.applyPointerMove({
               ...msg,
               peerId: remotePeerId,
-              nickname,
+              nickname: peersMapRef.current.get(remotePeerId)?.nickname ?? msg.nickname,
             })
-          ) {
-            setRemotePointers(inkStoreRef.current.getRemotePointers());
-          }
-        } else if (msg.type === 'pointer-clear') {
-          if (inkStoreRef.current.applyPointerClear({ ...msg, peerId: remotePeerId })) {
-            setRemotePointers(inkStoreRef.current.getRemotePointers());
-          }
-        }
-      };
-      channel.addEventListener('message', onMessage);
-    },
-    []
-  );
+          : ink?.applyPointerClear({ ...msg, peerId: remotePeerId });
+      if (changed && msg.pageId === viewedRef.current) setRemotePointers(ink!.getRemotePointers());
+    });
+  }, []);
 
   const attachTransferSession = useCallback(
     (remotePeerId: string, channel: RTCDataChannel) => {
       transfersRef.current.get(remotePeerId)?.destroy();
 
-      const syncOpen = () => {
-        if (transfersRef.current.get(remotePeerId) !== session) return;
-        setChannelOpenByPeer((prev) => ({
-          ...prev,
-          [remotePeerId]: channel.readyState === 'open',
-        }));
-      };
-
       const session = new PageTransferSession({
         channel,
         onPageReceived: (page: ReceivedPage) => {
-          if (receivedPageCacheRef.current.has(page.pageId)) return;
-          const copy = new Uint8Array(page.bytes.byteLength);
-          copy.set(page.bytes);
-          const blob = new Blob([copy.buffer], { type: page.mimeType });
-          const objectUrl = URL.createObjectURL(blob);
-          objectUrlsRef.current.push(objectUrl);
-
-          const fromNickname = peersMapRef.current.get(remotePeerId)?.nickname ?? 'Classmate';
-          setReceivedPages((prev) => {
-            if (prev.some((existing) => existing.pageId === page.pageId)) {
-              URL.revokeObjectURL(objectUrl);
-              return prev;
-            }
-            return [
-              {
-                pageId: page.pageId,
-                transferId: page.transferId,
-                fromPeerId: remotePeerId,
-                fromNickname,
-                mimeType: page.mimeType,
-                byteLength: page.bytes.byteLength,
-                objectUrl,
-                receivedAt: new Date().toLocaleTimeString(),
-              },
-              ...prev,
-            ];
+          const parsed = parsePageKey(page.pageId);
+          const known = parsed && deckRef.current.get(parsed.pageId);
+          if (
+            !parsed ||
+            imagesRef.current.has(page.pageId) ||
+            (known && (known.publisherId !== remotePeerId || known.meta.pageRevision > parsed.pageRevision))
+          ) {
+            return;
+          }
+          const copy = new Uint8Array(page.bytes);
+          imagesRef.current.set(page.pageId, {
+            fromPeerId: remotePeerId,
+            bytes: copy,
+            mimeType: page.mimeType,
+            objectUrl: URL.createObjectURL(new Blob([copy.buffer], { type: page.mimeType })),
+            receivedAt: new Date().toLocaleTimeString(),
           });
-
-          void decodeImageDimensions(blob).then(({ width, height }) => {
-            if (transfersRef.current.get(remotePeerId) !== session) return;
-            receivedPageCacheRef.current.set(page.pageId, {
-              bytes: copy,
-              mimeType: page.mimeType,
-              objectUrl,
-              width,
-              height,
-              label: `Shared page from ${fromNickname}`,
-            });
-
-            // Do not fabricate revisions if the still beats the page-active message.
-            const meta = pendingPageActiveRef.current.get(page.pageId);
-            if (!meta) return;
-            pageRevisionRef.current = Math.max(pageRevisionRef.current, meta.pageRevision);
-            activateSharedPage({
-              meta,
-              objectUrl,
-              bytes: copy,
-              mimeType: page.mimeType,
-              label: `Shared page from ${fromNickname}`,
-            });
-          });
+          setTransferError(null);
+          openNewPage();
+          refresh();
         },
         onReceiveError: (_transferId, reason) => {
-          setTransferError(`Incoming page rejected (${reason}). Sender can retry.`);
+          if (reason !== 'superseded') {
+            setTransferError(`Incoming page rejected (${reason}). Sender can retry.`);
+          }
         },
       });
 
+      const syncOpen = () => {
+        if (transfersRef.current.get(remotePeerId) !== session) return;
+        const open = channel.readyState === 'open';
+        if (open) openTransfersRef.current.add(remotePeerId);
+        else openTransfersRef.current.delete(remotePeerId);
+        setChannelOpenByPeer((prev) => ({ ...prev, [remotePeerId]: open }));
+        recoverMissing(remotePeerId);
+      };
       transfersRef.current.set(remotePeerId, session);
       channel.addEventListener('open', syncOpen);
       channel.addEventListener('close', syncOpen);
       syncOpen();
     },
-    [activateSharedPage]
+    [openNewPage, recoverMissing, refresh]
   );
 
   const ensurePeerConnection = useCallback(
@@ -622,8 +933,10 @@ export function useStudyRoomRtc({
         remotePeerId,
         initialMuted: isMutedRef.current,
         callbacks: {
-          onSample: ({ route }) => {
+          onSample: (sample) => {
+            const { route } = sample;
             setRoutes((prev) => prev[remotePeerId] === route ? prev : { ...prev, [remotePeerId]: route });
+            broadcasterRef.current?.sample(remotePeerId, sample);
           },
           onTurnRequest: (to, reason) => {
             clientRef.current?.sendTurnRequest(to, reason);
@@ -641,10 +954,19 @@ export function useStudyRoomRtc({
             clientRef.current?.sendIce(to, candidate);
           },
           onStateChange: (peerId, nextState) => {
+            const previous = linkStatesRef.current.get(peerId);
+            linkStatesRef.current.set(peerId, nextState);
             setPeerStates((prev) => ({ ...prev, [peerId]: nextState }));
+            // Channels survive a short network change, so ask again for anything missed.
+            if (nextState === 'connected' && (previous === 'reconnecting' || previous === 'failed')) {
+              syncPeer(peerId);
+            }
           },
           onRemoteAudioStream: (peerId, stream) => {
             setRemoteStreams((prev) => ({ ...prev, [peerId]: stream }));
+          },
+          onRemoteLiveDesk: (peerId, stream) => {
+            setLiveStreams((prev) => ({ ...prev, [peerId]: stream }));
           },
           onDataChannel: (peerId, channel) => {
             attachTransferSession(peerId, channel);
@@ -667,116 +989,92 @@ export function useStudyRoomRtc({
 
       return pc;
     },
-    [activePeerId, attachInkChannel, attachPointerChannel, attachTransferSession, clientRef]
+    [activePeerId, attachInkChannel, attachPointerChannel, attachTransferSession, clientRef, syncPeer]
+  );
+
+  const closePeer = useCallback(
+    (peerId: string) => {
+      transfersRef.current.get(peerId)?.destroy();
+      transfersRef.current.delete(peerId);
+      openTransfersRef.current.delete(peerId);
+      heldRef.current.delete(peerId);
+      inFlightRef.current.delete(peerId);
+      inkChannelsRef.current.delete(peerId);
+      pointerChannelsRef.current.delete(peerId);
+      broadcasterRef.current?.removeLink(peerId);
+      connectionsRef.current.get(peerId)?.close();
+      connectionsRef.current.delete(peerId);
+      linkStatesRef.current.delete(peerId);
+      updateRemoteLives(without(remoteLivesRef.current, peerId));
+      setLiveStreams((prev) => without(prev, peerId));
+      setRoutes((prev) => without(prev, peerId));
+      setRelayNotices((prev) => without(prev, peerId));
+      setPeerStates((prev) => without(prev, peerId));
+      setChannelOpenByPeer((prev) => without(prev, peerId));
+      setRemoteStreams((prev) => without(prev, peerId));
+    },
+    [updateRemoteLives]
   );
 
   // Reconcile only the affected edges of the four-student mesh.
   useEffect(() => {
     if (!activePeerId) {
-      for (const session of transfersRef.current.values()) {
-        session.destroy();
-      }
-      transfersRef.current.clear();
-      inkChannelsRef.current.clear();
-      pointerChannelsRef.current.clear();
-      receivedPageCacheRef.current.clear();
-      pendingPageActiveRef.current.clear();
-      inkStoreRef.current.clear();
-      pendingInk.current.clear();
-      blindPinStoreRef.current.clear();
-      activeSharedPageRef.current = null;
-      pageRevisionRef.current = 0;
-
-      for (const pc of connectionsRef.current.values()) {
-        pc.close();
-      }
-      connectionsRef.current.clear();
-
-      if (localAudioTrackRef.current) {
-        localAudioTrackRef.current.stop();
-        localAudioTrackRef.current = null;
-      }
-
-      for (const url of objectUrlsRef.current) {
-        URL.revokeObjectURL(url);
-      }
-      objectUrlsRef.current = [];
+      stopLiveDeskRef.current();
+      for (const peerId of [...connectionsRef.current.keys()]) closePeer(peerId);
+      localAudioTrackRef.current?.stop();
+      localAudioTrackRef.current = null;
+      for (const image of imagesRef.current.values()) URL.revokeObjectURL(image.objectUrl);
+      imagesRef.current.clear();
+      deckRef.current.clear();
+      deferredRef.current = [];
+      queuesRef.current.clear();
+      earlyAnswers.current.clear();
+      namesRef.current.clear();
+      ledger.current = new DeliveryLedger();
+      hostIdRef.current = null;
+      viewedRef.current = null;
+      viewedIndexRef.current = 0;
+      navigatedRef.current = false;
+      autoOpenRef.current = null;
 
       isMutedRef.current = true;
       setIsMuted(true);
       setMicGranted(false);
       setMicError(null);
-      setPeerStates({});
-      setChannelOpenByPeer({});
-      setRemoteStreams({});
-      setRoutes({});
-      setRelayNotices({});
-      ledger.current = new DeliveryLedger();
-      earlyAnswers.current.clear();
       setOutboundTransfers([]);
-      setReceivedPages([]);
       setTransferError(null);
-      setActiveSharedPage(null);
-      setInkStrokes([]);
+      setDeck([]);
+      setViewedPageId(null);
+      setPresenterPageId(null);
       setRemotePointers([]);
-      setBlindRound(null);
-      setBlindLocalDraft({ lockedStatus: 'thinking' });
-      setPageSummary({ ...EMPTY_CORRECTION_SUMMARY });
+      setLiveNotice(null);
       return;
     }
 
     const remoteIds = studentNeighbors(activePeerId, peers.map((p) => p.peerId));
 
-    // Close connections for peers who left the room.
-    for (const [peerId, pc] of connectionsRef.current.entries()) {
-      if (!remoteIds.has(peerId)) {
-        if (blindPinStoreRef.current.markPeerDisconnected(peerId)) {
-          syncBlindStateFromStore();
-        }
-        transfersRef.current.get(peerId)?.destroy();
-        transfersRef.current.delete(peerId);
-        inkChannelsRef.current.delete(peerId);
-        pointerChannelsRef.current.delete(peerId);
-        pc.close();
-        connectionsRef.current.delete(peerId);
-        setRoutes((prev) => {
-          const next = { ...prev };
-          delete next[peerId];
-          return next;
-        });
-        setRelayNotices((prev) => {
-          const next = { ...prev };
-          delete next[peerId];
-          return next;
-        });
-        setPeerStates((prev) => {
-          const next = { ...prev };
-          delete next[peerId];
-          return next;
-        });
-        setChannelOpenByPeer((prev) => {
-          const next = { ...prev };
-          delete next[peerId];
-          return next;
-        });
-        setRemoteStreams((prev) => {
-          const next = { ...prev };
-          delete next[peerId];
-          return next;
-        });
-      }
+    // Close connections for peers who left the room. Their approved pages stay available.
+    for (const peerId of [...connectionsRef.current.keys()]) {
+      if (remoteIds.has(peerId)) continue;
+      for (const page of deckRef.current.list()) page.blind.markPeerDisconnected(peerId);
+      closePeer(peerId);
+      refresh();
     }
 
     // Create connections for remote peers currently in the room.
     for (const remoteId of remoteIds) {
       ensurePeerConnection(remoteId);
     }
-  }, [activePeerId, peers, ensurePeerConnection, syncBlindStateFromStore]);
+  }, [activePeerId, peers, closePeer, ensurePeerConnection, refresh]);
 
   // Preserve mute state across WebSocket signaling reconnects — never auto-unmute.
   useEffect(() => {
     const prev = prevSigStateRef.current;
     prevSigStateRef.current = signalingConnectionState;
+    if (signalingConnectionState === 'reconnecting') {
+      // A camera never comes back by itself. The student starts it again.
+      stopLiveDeskRef.current('Live desk stopped because the room connection dropped. Start it again when you are ready.');
+    }
     if (prev === 'reconnecting' && signalingConnectionState === 'connected') {
       if (localAudioTrackRef.current) {
         localAudioTrackRef.current.enabled = !isMutedRef.current;
@@ -923,376 +1221,184 @@ export function useStudyRoomRtc({
     }
   }, []);
 
-  const attemptTransfer = useCallback(
-    async (params: {
-      pageId: string;
-      peerId: string;
-      mimeType: AllowedImageMimeType;
-      bytes: Uint8Array;
-    }) => {
-      const session = transfersRef.current.get(params.peerId);
-      const transferId = makeShortId('tx');
-      const totalChunks = Math.ceil(params.bytes.byteLength / (session?.getChunkSize() ?? 16384));
-
-      setOutboundTransfers((prev) =>
-        prev.map((item) => {
-          if (item.pageId !== params.pageId) {
-            return item;
-          }
-          const existingRecipient = item.recipients[params.peerId];
-          const nickname =
-            existingRecipient?.nickname ??
-            peersMapRef.current.get(params.peerId)?.nickname ??
-            'Classmate';
-          return {
-            ...item,
-            recipients: {
-              ...item.recipients,
-              [params.peerId]: {
-                peerId: params.peerId,
-                nickname,
-                status: 'sending',
-                sentChunks: 0,
-                totalChunks,
-              },
-            },
-          };
-        })
-      );
-
-      if (!session) {
-        setOutboundTransfers((prev) =>
-          prev.map((item) =>
-            item.pageId === params.pageId
-              ? {
-                  ...item,
-                  recipients: {
-                    ...item.recipients,
-                    [params.peerId]: {
-                      peerId: params.peerId,
-                      nickname: peersMapRef.current.get(params.peerId)?.nickname ?? 'Classmate',
-                      status: 'failed',
-                      sentChunks: 0,
-                      totalChunks,
-                      reason: 'channel_not_open',
-                    },
-                  },
-                }
-              : item
-          )
-        );
+  /** Adds approved pages to the deck or replaces retaken ones, then delivers each photo. */
+  const publishPages = useCallback(
+    async (items: readonly PublishItem[]): Promise<boolean> => {
+      setTransferError(null);
+      if (!activePeerId || items.length === 0) return false;
+      for (const item of items) {
+        if (!isAllowedImageMimeType(item.mimeType)) {
+          setTransferError('Only PNG, JPEG, and WebP images are supported.');
+          return false;
+        }
+        if (item.bytes.byteLength === 0 || item.bytes.byteLength > MAX_PAGE_BYTES) {
+          setTransferError('Image exceeds the 2 MiB pilot limit.');
+          return false;
+        }
+      }
+      if (openTransfersRef.current.size === 0) {
+        setTransferError('Wait for a peer DataChannel to connect before sending a page.');
         return false;
       }
 
-      const result = await session.sendPage({
-        transferId,
-        pageId: params.pageId,
-        mimeType: params.mimeType,
-        bytes: params.bytes,
-      }).catch(() => ({ status: 'failed' as const, reason: 'send_failed' }));
-
-      setOutboundTransfers((prev) =>
-        prev.map((item) => {
-          if (item.pageId !== params.pageId) {
-            return item;
-          }
-          const current = item.recipients[params.peerId];
-          if (!current) {
-            return item;
-          }
-          return {
-            ...item,
-            recipients: {
-              ...item.recipients,
-              [params.peerId]: {
-                ...current,
-                status: result.status,
-                sentChunks: result.status === 'delivered' ? totalChunks : current.sentChunks,
-                reason: result.reason,
-              },
-            },
-          };
+      const prepared = await Promise.all(
+        items.map(async (item) => {
+          const bytes = new Uint8Array(item.bytes);
+          const blob = new Blob([bytes.buffer], { type: item.mimeType });
+          return { ...item, bytes, blob, size: await decodeImageDimensions(blob) };
         })
       );
-      return result.status === 'delivered';
+
+      // Pages of students who left stay visible but do not use up the limit.
+      const counted = deckRef.current
+        .list()
+        .filter((p) => p.publisherId === activePeerId || peersMapRef.current.has(p.publisherId));
+      const isRetake = (item: PublishItem) =>
+        deckRef.current.ownPages(activePeerId).some((p) => p.meta.pageId === item.replacesPageId);
+      if (counted.length + prepared.filter((item) => !isRetake(item)).length > MAX_DECK_PAGES) {
+        setTransferError(`A deck holds up to ${MAX_DECK_PAGES} pages. Remove a page first.`);
+        return false;
+      }
+
+      const records: OutboundTransferView[] = [];
+      for (const item of prepared) {
+        const size = { ...item.size, orientation: 0 as const };
+        let meta = item.replacesPageId
+          ? deckRef.current.retake(activePeerId, item.replacesPageId, size)
+          : null;
+        if (!meta) {
+          meta = { roomEpoch, pageId: makeShortId('page'), pageRevision: 1, ...size };
+          if (!deckRef.current.add(activePeerId, meta)) continue;
+        }
+        const key = pageKey(meta);
+        imagesRef.current.set(key, {
+          fromPeerId: activePeerId,
+          bytes: item.bytes,
+          mimeType: item.mimeType as AllowedImageMimeType,
+          objectUrl: URL.createObjectURL(item.blob),
+          receivedAt: new Date().toLocaleTimeString(),
+        });
+        records.push({
+          key,
+          pageId: meta.pageId,
+          label: item.label,
+          byteLength: item.bytes.byteLength,
+          recipients: {},
+        });
+      }
+
+      setOutboundTransfers((prev) => {
+        const replaced = prev.map((old) => records.find((r) => r.pageId === old.pageId) ?? old);
+        return [...records.filter((r) => !prev.some((old) => old.pageId === r.pageId)), ...replaced];
+      });
+      // Classmates learn the page list first, so ink works as soon as each photo lands.
+      sendDeckState(inkChannelsRef.current.keys(), false);
+      settleDeck();
+      showPage(records[0]?.pageId ?? viewedRef.current);
+
+      const recipients = [...openTransfersRef.current];
+      for (const { key } of records) {
+        for (const peerId of recipients) void sendToRecipient(key, peerId);
+      }
+      return true;
     },
-    []
+    [activePeerId, roomEpoch, sendDeckState, sendToRecipient, settleDeck, showPage]
   );
 
-  const sendToRecipient = useCallback(
-    (params: Parameters<typeof attemptTransfer>[0]) =>
-      ledger.current.deliver(params.pageId, params.peerId, () => attemptTransfer(params)),
-    [attemptTransfer]
+  const changeOwnDeck = useCallback(
+    (change: (deck: StudyDeck, me: string) => readonly string[] | null) => {
+      if (!activePeerId) return;
+      const removed = change(deckRef.current, activePeerId);
+      if (!removed) return;
+      sendDeckState(inkChannelsRef.current.keys(), false);
+      settleDeck(removed);
+    },
+    [activePeerId, sendDeckState, settleDeck]
   );
 
-  const sendPage = useCallback(
-    async (bytes: Uint8Array, mimeType: string, label: string) => {
+  const movePage = useCallback(
+    (pageId: string, delta: number) =>
+      changeOwnDeck((current, me) => (current.move(me, pageId, delta) ? [] : null)),
+    [changeOwnDeck]
+  );
+
+  const removePage = useCallback(
+    (pageId: string) =>
+      changeOwnDeck((current, me) => (current.remove(me, pageId) ? [pageId] : null)),
+    [changeOwnDeck]
+  );
+
+  /** Takes this student's pages away from everyone and ends their live desk. */
+  const closeDeck = useCallback(() => {
+    stopLiveDesk();
+    changeOwnDeck((current, me) => {
+      const ids = current.ownPages(me).map((p) => p.meta.pageId);
+      for (const id of ids) current.remove(me, id);
+      return ids;
+    });
+  }, [changeOwnDeck, stopLiveDesk]);
+
+  const retryTransfer = useCallback(
+    (key: string, peerId: string) => {
       setTransferError(null);
-      if (!isAllowedImageMimeType(mimeType)) {
-        setTransferError('Only PNG, JPEG, and WebP images are supported.');
-        return;
-      }
-      if (bytes.byteLength === 0 || bytes.byteLength > MAX_PAGE_BYTES) {
-        setTransferError('Image exceeds the 2 MiB pilot limit.');
-        return;
-      }
-
-      const openPeerIds = Object.entries(channelOpenByPeer)
-        .filter(([, isOpen]) => isOpen)
-        .map(([peerId]) => peerId);
-
-      if (openPeerIds.length === 0) {
-        setTransferError('Wait for a peer DataChannel to connect before sending a page.');
-        return;
-      }
-
-      const pageId = makeShortId('page');
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const blob = new Blob([copy.buffer], { type: mimeType });
-      const objectUrl = URL.createObjectURL(blob);
-      objectUrlsRef.current.push(objectUrl);
-
-      const { width, height } = await decodeImageDimensions(blob);
-      const nextRevision = pageRevisionRef.current + 1;
-      pageRevisionRef.current = nextRevision;
-
-      const meta: SharedPageMeta = {
-        roomEpoch,
-        pageId,
-        pageRevision: nextRevision,
-        width,
-        height,
-        orientation: 0,
-      };
-
-      // Activate locally immediately so live shared ink starts right away.
-      activateSharedPage({
-        meta,
-        objectUrl,
-        bytes: copy,
-        mimeType,
-        label,
-      });
-
-      // Notify classmates of the new page revision on the durable ink channel.
-      broadcastOnInkChannels({
-        v: INK_PROTOCOL_VERSION,
-        type: 'page-active',
-        roomEpoch: meta.roomEpoch,
-        pageId: meta.pageId,
-        pageRevision: meta.pageRevision,
-        width: meta.width,
-        height: meta.height,
-        orientation: meta.orientation,
-      });
-
-      const initialRecipients: Record<string, RecipientDeliveryState> = {};
-      for (const peerId of openPeerIds) {
-        initialRecipients[peerId] = {
-          peerId,
-          nickname: peersMapRef.current.get(peerId)?.nickname ?? 'Classmate',
-          status: 'sending',
-          sentChunks: 0,
-          totalChunks: Math.ceil(bytes.byteLength / 16384),
-        };
-      }
-
-      const record: OutboundTransferView = {
-        pageId,
-        label,
-        mimeType,
-        byteLength: bytes.byteLength,
-        bytes,
-        recipients: initialRecipients,
-      };
-
-      setOutboundTransfers((prev) => [record, ...prev]);
-
-      await Promise.all(
-        openPeerIds.map((peerId) =>
-          sendToRecipient({ pageId, peerId, mimeType, bytes })
-        )
-      );
+      return sendToRecipient(key, peerId);
     },
-    [activateSharedPage, broadcastOnInkChannels, channelOpenByPeer, roomEpoch, sendToRecipient]
+    [sendToRecipient]
   );
 
-  const commitLocalStroke = useCallback(
-    (stroke: InkStroke) => {
-      const current = activeSharedPageRef.current;
-      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
-        return;
-      }
-      const stamped: InkStroke = {
-        ...stroke,
-        authorPeerId: activePeerId,
-      };
+  const pageEnvelope = (page: DeckPage) => ({
+    v: INK_PROTOCOL_VERSION,
+    roomEpoch: page.meta.roomEpoch,
+    pageId: page.meta.pageId,
+    pageRevision: page.meta.pageRevision,
+  });
+
+  const commitStroke = useCallback(
+    (page: DeckPage | null, stroke: InkStroke): boolean => {
+      if (!page || !activePeerId || page.blind.isPublicInkLocked()) return false;
       const msg = {
-        v: INK_PROTOCOL_VERSION,
+        ...pageEnvelope(page),
         type: 'stroke-commit' as const,
-        roomEpoch: current.meta.roomEpoch,
-        pageId: current.meta.pageId,
-        pageRevision: current.meta.pageRevision,
-        stroke: stamped,
+        stroke: { ...stroke, authorPeerId: activePeerId },
       };
-      if (inkStoreRef.current.applyStrokeCommit(msg)) {
-        syncInkStateFromStore();
-        broadcastOnInkChannels(msg);
-      }
+      if (!page.ink.applyStrokeCommit(msg)) return false;
+      refresh();
+      broadcastOnInkChannels(msg);
+      return true;
     },
-    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
+    [activePeerId, broadcastOnInkChannels, refresh]
   );
 
-  const undoLocalStroke = useCallback(
-    (strokeId?: string) => {
-      const current = activeSharedPageRef.current;
-      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
-        return;
-      }
-      const targetId =
-        strokeId ?? inkStoreRef.current.findLatestStrokeIdByAuthor(activePeerId);
-      if (!targetId) {
-        return;
-      }
+  const undoStroke = useCallback(
+    (page: DeckPage | null, strokeId?: string): boolean => {
+      if (!page || !activePeerId || page.blind.isPublicInkLocked()) return false;
+      const targetId = strokeId ?? page.ink.findLatestStrokeIdByAuthor(activePeerId);
+      if (!targetId) return false;
       const msg = {
-        v: INK_PROTOCOL_VERSION,
+        ...pageEnvelope(page),
         type: 'stroke-undo' as const,
-        roomEpoch: current.meta.roomEpoch,
-        pageId: current.meta.pageId,
-        pageRevision: current.meta.pageRevision,
         strokeId: targetId,
         authorPeerId: activePeerId,
       };
-      if (inkStoreRef.current.applyStrokeUndo(msg)) {
-        syncInkStateFromStore();
-        broadcastOnInkChannels(msg);
-      }
+      if (!page.ink.applyStrokeUndo(msg)) return false;
+      refresh();
+      broadcastOnInkChannels(msg);
+      return true;
     },
-    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
+    [activePeerId, broadcastOnInkChannels, refresh]
   );
 
-  const sendLocalPointer = useCallback(
-    (x: number, y: number) => {
-      const current = activeSharedPageRef.current;
-      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
-        return;
-      }
+  const movePointer = useCallback(
+    (page: DeckPage | null, x: number, y: number, color: string): boolean => {
+      if (!page || !activePeerId || page.blind.isPublicInkLocked()) return false;
       broadcastOnPointerChannels({
-        v: INK_PROTOCOL_VERSION,
+        ...pageEnvelope(page),
         type: 'pointer-move',
-        roomEpoch: current.meta.roomEpoch,
-        pageId: current.meta.pageId,
-        pageRevision: current.meta.pageRevision,
         peerId: activePeerId,
         nickname: localNickname,
         x,
         y,
-        color: '#ef4444',
-        ts: Date.now(),
-      });
-    },
-    [activePeerId, broadcastOnPointerChannels, localNickname]
-  );
-
-  const clearLocalPointer = useCallback(() => {
-    const current = activeSharedPageRef.current;
-    if (!current || !activePeerId) {
-      return;
-    }
-    broadcastOnPointerChannels({
-      v: INK_PROTOCOL_VERSION,
-      type: 'pointer-clear',
-      roomEpoch: current.meta.roomEpoch,
-      pageId: current.meta.pageId,
-      pageRevision: current.meta.pageRevision,
-      peerId: activePeerId,
-    });
-  }, [activePeerId, broadcastOnPointerChannels]);
-
-  const relayCompanionStroke = useCallback(
-    (msg: CompanionStrokeCommitMessage, expectedPairGen: number): boolean => {
-      const current = activeSharedPageRef.current;
-      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
-        return false;
-      }
-      const stamped = validateAndStampCompanionStroke(
-        msg,
-        expectedPairGen,
-        activePeerId,
-        current.meta
-      );
-      if (!stamped) {
-        return false;
-      }
-      if (inkStoreRef.current.applyStrokeCommit(stamped)) {
-        syncInkStateFromStore();
-        broadcastOnInkChannels(stamped);
-        return true;
-      }
-      return false;
-    },
-    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
-  );
-
-  const relayCompanionUndo = useCallback(
-    (msg: CompanionStrokeUndoMessage, expectedPairGen: number): boolean => {
-      const current = activeSharedPageRef.current;
-      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
-        return false;
-      }
-      if (
-        msg.pairGen !== expectedPairGen ||
-        msg.roomEpoch !== current.meta.roomEpoch ||
-        msg.pageId !== current.meta.pageId ||
-        msg.pageRevision !== current.meta.pageRevision
-      ) {
-        return false;
-      }
-      const undoMsg = {
-        v: INK_PROTOCOL_VERSION,
-        type: 'stroke-undo' as const,
-        roomEpoch: current.meta.roomEpoch,
-        pageId: current.meta.pageId,
-        pageRevision: current.meta.pageRevision,
-        strokeId: msg.strokeId,
-        authorPeerId: activePeerId,
-      };
-      if (inkStoreRef.current.applyStrokeUndo(undoMsg)) {
-        syncInkStateFromStore();
-        broadcastOnInkChannels(undoMsg);
-        return true;
-      }
-      return false;
-    },
-    [activePeerId, broadcastOnInkChannels, syncInkStateFromStore]
-  );
-
-  const relayCompanionPointer = useCallback(
-    (msg: CompanionPointerMessage, expectedPairGen: number): boolean => {
-      const current = activeSharedPageRef.current;
-      if (!current || !activePeerId || blindPinStoreRef.current.isPublicInkLocked()) {
-        return false;
-      }
-      if (
-        msg.pairGen !== expectedPairGen ||
-        msg.roomEpoch !== current.meta.roomEpoch ||
-        msg.pageId !== current.meta.pageId ||
-        msg.pageRevision !== current.meta.pageRevision
-      ) {
-        return false;
-      }
-      broadcastOnPointerChannels({
-        v: INK_PROTOCOL_VERSION,
-        type: 'pointer-move',
-        roomEpoch: current.meta.roomEpoch,
-        pageId: current.meta.pageId,
-        pageRevision: current.meta.pageRevision,
-        peerId: activePeerId,
-        nickname: localNickname,
-        x: msg.x,
-        y: msg.y,
-        color: msg.color,
+        color,
         ts: Date.now(),
       });
       return true;
@@ -1300,145 +1406,165 @@ export function useStudyRoomRtc({
     [activePeerId, broadcastOnPointerChannels, localNickname]
   );
 
-  // Phase 4C Blind Pin actions (strictly over `study-ink` DataChannel, zero signaling traffic).
+  const commitLocalStroke = useCallback(
+    (stroke: InkStroke) => {
+      commitStroke(viewedPage(), stroke);
+    },
+    [commitStroke, viewedPage]
+  );
+
+  const undoLocalStroke = useCallback(
+    (strokeId?: string) => {
+      undoStroke(viewedPage(), strokeId);
+    },
+    [undoStroke, viewedPage]
+  );
+
+  const sendLocalPointer = useCallback(
+    (x: number, y: number) => {
+      movePointer(viewedPage(), x, y, '#ef4444');
+    },
+    [movePointer, viewedPage]
+  );
+
+  const clearLocalPointer = useCallback(() => {
+    const page = viewedPage();
+    if (!page || !activePeerId) return;
+    broadcastOnPointerChannels({
+      ...pageEnvelope(page),
+      type: 'pointer-clear',
+      peerId: activePeerId,
+    });
+  }, [activePeerId, broadcastOnPointerChannels, viewedPage]);
+
+  /** The phone names its page, so a stroke finished during a page switch lands correctly. */
+  const phonePage = useCallback(
+    (
+      msg: CompanionStrokeCommitMessage | CompanionStrokeUndoMessage | CompanionPointerMessage,
+      expectedPairGen: number
+    ): DeckPage | null => {
+      const page = deckRef.current.get(msg.pageId);
+      return page &&
+        msg.pairGen === expectedPairGen &&
+        msg.roomEpoch === page.meta.roomEpoch &&
+        msg.pageRevision === page.meta.pageRevision
+        ? page
+        : null;
+    },
+    []
+  );
+
+  const relayCompanionStroke = useCallback(
+    (msg: CompanionStrokeCommitMessage, expectedPairGen: number): boolean => {
+      const page = phonePage(msg, expectedPairGen);
+      const stamped =
+        page && validateAndStampCompanionStroke(msg, expectedPairGen, activePeerId ?? '', page.meta);
+      return stamped ? commitStroke(page, stamped.stroke) : false;
+    },
+    [activePeerId, commitStroke, phonePage]
+  );
+
+  const relayCompanionUndo = useCallback(
+    (msg: CompanionStrokeUndoMessage, expectedPairGen: number): boolean =>
+      undoStroke(phonePage(msg, expectedPairGen), msg.strokeId),
+    [phonePage, undoStroke]
+  );
+
+  const relayCompanionPointer = useCallback(
+    (msg: CompanionPointerMessage, expectedPairGen: number): boolean =>
+      movePointer(phonePage(msg, expectedPairGen), msg.x, msg.y, msg.color),
+    [movePointer, phonePage]
+  );
+
+  // Blind Pin actions apply to the page on screen (over `study-ink`, zero signaling traffic).
   const startBlindRound = useCallback(() => {
-    const current = activeSharedPageRef.current;
-    if (!current || !activePeerId || !isHost) {
-      return;
-    }
-    const participants = Array.from(peersMapRef.current.keys());
-    if (!participants.includes(activePeerId)) {
-      participants.unshift(activePeerId);
-    }
+    const page = viewedPage();
+    if (!page || !activePeerId || !isHost) return;
+    if (deckRef.current.list().some((p) => p.blind.getRound()?.phase === 'collecting')) return;
+    const participants = new Set([activePeerId, ...peersMapRef.current.keys()]);
     const msg = {
-      v: INK_PROTOCOL_VERSION,
+      ...pageEnvelope(page),
       type: 'blind-round-start' as const,
-      roomEpoch: current.meta.roomEpoch,
-      pageId: current.meta.pageId,
-      pageRevision: current.meta.pageRevision,
       roundId: makeShortId('rnd'),
       hostPeerId: activePeerId,
-      participants,
+      participants: [...participants],
     };
-    if (blindPinStoreRef.current.applyRoundStart(msg, activePeerId)) {
-      syncBlindStateFromStore();
+    if (page.blind.applyRoundStart(msg, activePeerId)) {
+      refresh();
       broadcastOnInkChannels(msg);
     }
-  }, [activePeerId, broadcastOnInkChannels, isHost, syncBlindStateFromStore]);
+  }, [activePeerId, broadcastOnInkChannels, isHost, refresh, viewedPage]);
 
   const updateBlindLocalDraft = useCallback(
     (patch: Partial<Omit<LocalBlindPinDraft, 'lockedStatus'>>) => {
-      blindPinStoreRef.current.updateLocalDraft(patch);
-      syncBlindStateFromStore();
+      viewedPage()?.blind.updateLocalDraft(patch);
+      refresh();
     },
-    [syncBlindStateFromStore]
+    [refresh, viewedPage]
   );
 
   const lockBlindStatus = useCallback(
     (status: 'ready' | 'pass') => {
-      if (!activePeerId) {
-        return;
-      }
-      const statusMsg = blindPinStoreRef.current.lockLocalStatus(activePeerId, status);
-      if (statusMsg) {
-        syncBlindStateFromStore();
-        broadcastOnInkChannels(statusMsg);
+      const msg = activePeerId && viewedPage()?.blind.lockLocalStatus(activePeerId, status);
+      if (msg) {
+        refresh();
+        broadcastOnInkChannels(msg);
       }
     },
-    [activePeerId, broadcastOnInkChannels, syncBlindStateFromStore]
+    [activePeerId, broadcastOnInkChannels, refresh, viewedPage]
   );
 
   const revealBlindRound = useCallback(
     (allowMissing: boolean) => {
-      const current = activeSharedPageRef.current;
-      const round = blindPinStoreRef.current.getRound();
-      if (!current || !activePeerId || !isHost || !round || round.phase !== 'collecting') {
-        return;
-      }
-      const pending = blindPinStoreRef.current.getPendingOrDisconnectedPeers();
-      if (pending.length > 0 && !allowMissing) {
-        return;
-      }
-      const revealMsg = {
-        v: INK_PROTOCOL_VERSION,
+      const page = viewedPage();
+      const round = page?.blind.getRound();
+      if (!page || !activePeerId || !isHost || round?.phase !== 'collecting') return;
+      const pending = page.blind.getPendingOrDisconnectedPeers();
+      if (pending.length > 0 && !allowMissing) return;
+      const msg = {
+        ...pageEnvelope(page),
         type: 'blind-reveal' as const,
-        roomEpoch: current.meta.roomEpoch,
-        pageId: current.meta.pageId,
-        pageRevision: current.meta.pageRevision,
         roundId: round.roundId,
         hostPeerId: activePeerId,
         missingPeerIds: pending,
       };
-      if (blindPinStoreRef.current.applyReveal(revealMsg, activePeerId)) {
-        broadcastOnInkChannels(revealMsg);
-        const answerMsg = blindPinStoreRef.current.buildLocalAnswerMessage(activePeerId);
-        if (answerMsg) {
-          broadcastOnInkChannels(answerMsg);
-        }
-        syncBlindStateFromStore();
+      if (page.blind.applyReveal(msg, activePeerId)) {
+        broadcastOnInkChannels(msg);
+        const answer = page.blind.buildLocalAnswerMessage(activePeerId);
+        if (answer) broadcastOnInkChannels(answer);
+        refresh();
       }
     },
-    [activePeerId, broadcastOnInkChannels, isHost, syncBlindStateFromStore]
+    [activePeerId, broadcastOnInkChannels, isHost, refresh, viewedPage]
   );
 
   const endBlindRound = useCallback(() => {
-    const current = activeSharedPageRef.current;
-    const round = blindPinStoreRef.current.getRound();
-    if (!current || !activePeerId || !isHost || !round) {
-      return;
-    }
-    const endMsg = {
-      v: INK_PROTOCOL_VERSION,
+    const page = viewedPage();
+    const round = page?.blind.getRound();
+    if (!page || !activePeerId || !isHost || !round) return;
+    const msg = {
+      ...pageEnvelope(page),
       type: 'blind-round-end' as const,
-      roomEpoch: current.meta.roomEpoch,
-      pageId: current.meta.pageId,
-      pageRevision: current.meta.pageRevision,
       roundId: round.roundId,
       hostPeerId: activePeerId,
     };
-    if (blindPinStoreRef.current.applyRoundEnd(endMsg, activePeerId)) {
-      syncBlindStateFromStore();
-      broadcastOnInkChannels(endMsg);
+    if (page.blind.applyRoundEnd(msg, activePeerId)) {
+      refresh();
+      broadcastOnInkChannels(msg);
     }
-  }, [activePeerId, broadcastOnInkChannels, isHost, syncBlindStateFromStore]);
+  }, [activePeerId, broadcastOnInkChannels, isHost, refresh, viewedPage]);
 
   const updatePageSummary = useCallback(
-    (next: PageCorrectionSummary) => {
-      const current = activeSharedPageRef.current;
-      if (!current) {
-        return;
-      }
-      const msg = {
-        v: INK_PROTOCOL_VERSION,
-        type: 'blind-summary-update' as const,
-        roomEpoch: current.meta.roomEpoch,
-        pageId: current.meta.pageId,
-        pageRevision: current.meta.pageRevision,
-        summary: next,
-      };
-      if (blindPinStoreRef.current.applySummaryUpdate(msg)) {
-        syncBlindStateFromStore();
+    (summary: PageCorrectionSummary) => {
+      const page = viewedPage();
+      if (!page) return;
+      const msg = { ...pageEnvelope(page), type: 'blind-summary-update' as const, summary };
+      if (page.blind.applySummaryUpdate(msg)) {
+        refresh();
         broadcastOnInkChannels(msg);
       }
     },
-    [broadcastOnInkChannels, syncBlindStateFromStore]
-  );
-
-  const retryTransfer = useCallback(
-    async (pageId: string, peerId: string) => {
-      setTransferError(null);
-      const record = outboundTransfers.find((item) => item.pageId === pageId);
-      if (record?.recipients[peerId]?.status !== 'failed') {
-        return;
-      }
-      await sendToRecipient({
-        pageId: record.pageId,
-        peerId,
-        mimeType: record.mimeType,
-        bytes: record.bytes,
-      });
-    },
-    [outboundTransfers, sendToRecipient]
+    [broadcastOnInkChannels, refresh, viewedPage]
   );
 
   // Aggregate high-level P2P state for the UI badge.
@@ -1457,7 +1583,21 @@ export function useStudyRoomRtc({
               : 'disconnected';
 
   const hasOpenDataChannel = Object.values(channelOpenByPeer).some(Boolean);
-  const isInkLocked = blindRound !== null && blindRound.phase === 'collecting';
+  const viewed = deck.find((page) => page.pageId === viewedPageId) ?? null;
+  const activeSharedPage = useMemo<ActiveSharedPageView | null>(
+    () =>
+      viewed?.image
+        ? {
+            meta: viewed.meta,
+            objectUrl: viewed.image.objectUrl,
+            bytes: viewed.image.bytes,
+            mimeType: viewed.image.mimeType,
+          }
+        : null,
+    [viewed?.image, viewed?.meta]
+  );
+  const featuredId = Object.keys(remoteLives).sort()[0];
+  const remoteLiveDesk = featuredId ? remoteLives[featuredId]! : null;
 
   return {
     isMuted,
@@ -1473,18 +1613,32 @@ export function useStudyRoomRtc({
     retryDirect,
     roomLocal,
     outboundTransfers,
-    receivedPages,
     transferError,
+    deck,
+    viewedPageId,
+    presenterPageId,
     activeSharedPage,
-    inkStrokes,
+    inkStrokes: viewed?.strokes ?? [],
     remotePointers,
-    blindRound,
-    blindLocalDraft,
-    isInkLocked,
-    pageSummary,
+    blindRound: viewed?.round ?? null,
+    blindLocalDraft: viewed?.localDraft ?? THINKING,
+    isInkLocked: viewed?.round?.phase === 'collecting',
+    pageSummary: viewed?.summary ?? EMPTY_CORRECTION_SUMMARY,
+    liveDesk,
+    liveNotice,
+    remoteLiveDesk,
+    remoteLiveStream: featuredId ? (liveStreams[featuredId] ?? null) : null,
+    startLiveDesk,
+    stopLiveDesk,
+    setLiveDeskRotation,
     handleIncomingSignal,
     toggleMic,
-    sendPage,
+    publishPages,
+    selectPage,
+    movePage,
+    removePage,
+    closeDeck,
+    requestMissingPage,
     retryTransfer,
     commitLocalStroke,
     undoLocalStroke,

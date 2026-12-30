@@ -6,6 +6,7 @@ export {
 } from './composite.js';
 
 export {
+  buildLocalDeckPdf,
   buildLocalRevisionPdf,
   sanitizePdfText,
   type ExportResolution,

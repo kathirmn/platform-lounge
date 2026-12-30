@@ -17,7 +17,8 @@ import {
   OwnerCompanionPanel,
   type ActiveCompanionHandle,
 } from './room/OwnerCompanionPanel';
-import type { PrivateDraftInput } from './room/PrivateDraftReview';
+import { EMPTY_DRAFTS, dropUnreviewedPhoneDrafts, receiveDraft, type DraftState } from './deck/draftTray';
+import { LiveDeskPanel } from './desk-camera/LiveDeskPanel';
 import { RelayStatus } from './room/RelayStatus';
 import { RouteBadge } from './room/RouteBadge';
 import { RoomMediaPanel } from './room/RoomMediaPanel';
@@ -138,7 +139,7 @@ export function App({ userAgentOverride }: AppProps) {
   const companionPcRef = useRef<CompanionPeerConnection | null>(null);
   const companionPeerIdRef = useRef<string | null>(null);
   const [activeCompanion, setActiveCompanion] = useState<ActiveCompanionHandle | null>(null);
-  const [privateDraft, setPrivateDraft] = useState<PrivateDraftInput | null>(null);
+  const [drafts, setDrafts] = useState<DraftState>(EMPTY_DRAFTS);
   const incomingSignalRef = useRef<
     ((msg: Extract<import('@platform-lounge/protocol').ServerSignalingMessage, { type: 'offer' | 'answer' | 'ice' }>) => void) | null
   >(null);
@@ -156,23 +157,21 @@ export function App({ userAgentOverride }: AppProps) {
     clientRef,
   });
 
-  const { handleTurnMessage } = rtc;
+  const { handleTurnMessage, stopLiveDesk } = rtc;
+  const phoneLiveRef = useRef(false);
+  phoneLiveRef.current = rtc.liveDesk?.source === 'phone';
 
   useEffect(() => {
     incomingSignalRef.current = rtc.handleIncomingSignal;
   }, [rtc.handleIncomingSignal]);
 
   const closeCompanionLink = useCallback(() => {
+    if (phoneLiveRef.current) stopLiveDesk('Live desk stopped because the phone is no longer paired.');
     companionPcRef.current?.close();
     companionPcRef.current = null;
     companionPeerIdRef.current = null;
     setActiveCompanion(null);
-    setPrivateDraft((prev) =>
-      prev && (prev.source === 'companion-shutter' || prev.source === 'companion-import')
-        ? null
-        : prev
-    );
-  }, []);
+  }, [stopLiveDesk]);
 
   const syncLocation = useCallback(() => {
     setLocationState(getRouteLocation());
@@ -345,8 +344,10 @@ export function App({ userAgentOverride }: AppProps) {
             });
             void cpc.startOffer();
           },
-          onCompanionRevoked: () => {
+          onCompanionRevoked: ({ reason }) => {
             closeCompanionLink();
+            // A dropped phone link keeps the photos the owner already received.
+            if (reason === 'revoked_by_user') setDrafts(dropUnreviewedPhoneDrafts);
           },
           onSignal: (signalMsg) => {
             if (companionPeerIdRef.current && signalMsg.from === companionPeerIdRef.current) {
@@ -384,6 +385,7 @@ export function App({ userAgentOverride }: AppProps) {
     (pairGen: number) => {
       clientRef.current?.sendCompanionRevoke(pairGen);
       closeCompanionLink();
+      setDrafts(dropUnreviewedPhoneDrafts);
     },
     [closeCompanionLink]
   );
@@ -460,7 +462,7 @@ export function App({ userAgentOverride }: AppProps) {
 
   const handleLeaveRoom = useCallback(() => {
     closeCompanionLink();
-    setPrivateDraft(null);
+    setDrafts(EMPTY_DRAFTS);
     clientRef.current?.leave();
     clientRef.current = null;
     setActiveSession(null);
@@ -510,7 +512,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 5C–5D Relay fallback</span>
+          <span className="phase-pill">Phase 6A–6C Deck &amp; Live Desk</span>
         </div>
       </header>
 
@@ -571,6 +573,29 @@ export function App({ userAgentOverride }: AppProps) {
               </span>
             </div>
 
+            {connectionState !== 'connected' && connectionState !== 'connecting' && (
+              <div className="feedback" role="status" data-testid="connection-recovery">
+                <p>
+                  The room connection dropped. Your pages, drafts and ink are kept in this tab.
+                  Cameras stay off until you start them, and your microphone stays{' '}
+                  {rtc.isMuted ? 'muted' : 'as you set it'}.
+                </p>
+                {connectionState === 'disconnected' && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-compact"
+                    onClick={() => {
+                      setSignalingError(null);
+                      clientRef.current?.reconnectNow();
+                    }}
+                    data-testid="reconnect-button"
+                  >
+                    Reconnect
+                  </button>
+                )}
+              </div>
+            )}
+
             <p className="lead-text">
               Signed in as <strong>{activeSession.nickname}</strong> (
               {activeSession.role === 'host' ? 'Host' : 'Participant'}). Camera is off and
@@ -620,16 +645,21 @@ export function App({ userAgentOverride }: AppProps) {
                 void rtc.toggleMic();
               }}
               outboundTransfers={rtc.outboundTransfers}
-              receivedPages={rtc.receivedPages}
               transferError={rtc.transferError}
-              onSendPage={(bytes, mimeType, label) => {
-                void rtc.sendPage(bytes, mimeType, label);
+              deck={rtc.deck}
+              viewedPageId={rtc.viewedPageId}
+              presenterPageId={rtc.presenterPageId}
+              onPublishPages={rtc.publishPages}
+              onSelectPage={rtc.selectPage}
+              onMovePage={rtc.movePage}
+              onRemovePage={rtc.removePage}
+              onCloseDeck={rtc.closeDeck}
+              onRequestMissingPage={rtc.requestMissingPage}
+              onRetryTransfer={(key, peerId) => {
+                void rtc.retryTransfer(key, peerId);
               }}
-              onRetryTransfer={(pageId, peerId) => {
-                void rtc.retryTransfer(pageId, peerId);
-              }}
-              privateDraft={privateDraft}
-              onPrivateDraftChange={setPrivateDraft}
+              drafts={drafts}
+              onDraftsChange={setDrafts}
               activeSharedPage={rtc.activeSharedPage}
               inkStrokes={rtc.inkStrokes}
               remotePointers={rtc.remotePointers}
@@ -649,6 +679,16 @@ export function App({ userAgentOverride }: AppProps) {
               onUpdatePageSummary={rtc.updatePageSummary}
             />
 
+            <LiveDeskPanel
+              live={rtc.liveDesk}
+              notice={rtc.liveNotice}
+              remote={rtc.remoteLiveDesk}
+              remoteStream={rtc.remoteLiveStream}
+              canStart={connectionState === 'connected' && rtc.hasOpenDataChannel}
+              onStart={rtc.startLiveDesk}
+              onStop={rtc.stopLiveDesk}
+            />
+
             <OwnerCompanionPanel
               roomCode={activeSession.roomCode}
               sessionToken={activeSession.sessionToken}
@@ -657,7 +697,12 @@ export function App({ userAgentOverride }: AppProps) {
               inkStrokes={rtc.inkStrokes}
               inkLocked={rtc.isInkLocked}
               onRevokeCompanion={handleRevokeCompanion}
-              onDraftReceived={setPrivateDraft}
+              onDraftReceived={(draft) => setDrafts((prev) => receiveDraft(prev, draft))}
+              liveSource={rtc.liveDesk?.source ?? null}
+              canGoLive={connectionState === 'connected' && rtc.hasOpenDataChannel}
+              onStartLiveDesk={rtc.startLiveDesk}
+              onStopLiveDesk={rtc.stopLiveDesk}
+              onLiveDeskRotation={rtc.setLiveDeskRotation}
               onRelayCompanionStroke={rtc.relayCompanionStroke}
               onRelayCompanionUndo={rtc.relayCompanionUndo}
               onRelayCompanionPointer={rtc.relayCompanionPointer}

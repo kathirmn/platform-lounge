@@ -314,6 +314,15 @@ export class SignalingClient {
     }
   }
 
+  /** After automatic retries ran out: same seat and role, fresh single-use ticket. */
+  public reconnectNow(): void {
+    if (this.intentionalClose || this.socket || !this.sessionToken) return;
+    this.clearReconnectTimer();
+    this.reconnectAttempts = 1;
+    this.callbacks.onConnectionStateChange('reconnecting');
+    void this.performReconnect();
+  }
+
   private clearReconnectTimer(): void {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);

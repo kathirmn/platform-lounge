@@ -34,6 +34,10 @@ export interface CameraSettingsSnapshot {
   readonly rotation: CameraRotationDegrees;
   readonly paused: boolean;
   readonly mode?: CompanionMode;
+  /** Classmates can currently see this camera. */
+  readonly live?: boolean;
+  /** Changes whenever queued commands become stale. Commands echo the latest one they saw. */
+  readonly epoch?: number;
 }
 
 export interface CompanionFrameStub {
@@ -76,46 +80,23 @@ export interface CompanionStateMessage {
   readonly settings: CameraSettingsSnapshot;
 }
 
-export type CompanionCommandMessage =
-  | {
-      readonly v: typeof PROTOCOL_VERSION;
-      readonly type: 'command';
-      readonly reqId: string;
-      readonly pairGen: number;
-      readonly action: 'setTorch';
-      readonly enabled: boolean;
-    }
-  | {
-      readonly v: typeof PROTOCOL_VERSION;
-      readonly type: 'command';
-      readonly reqId: string;
-      readonly pairGen: number;
-      readonly action: 'setZoom';
-      readonly value: number;
-    }
-  | {
-      readonly v: typeof PROTOCOL_VERSION;
-      readonly type: 'command';
-      readonly reqId: string;
-      readonly pairGen: number;
-      readonly action: 'setRotation';
-      readonly degrees: CameraRotationDegrees;
-    }
-  | {
-      readonly v: typeof PROTOCOL_VERSION;
-      readonly type: 'command';
-      readonly reqId: string;
-      readonly pairGen: number;
-      readonly action: 'shutter';
-    }
-  | {
-      readonly v: typeof PROTOCOL_VERSION;
-      readonly type: 'command';
-      readonly reqId: string;
-      readonly pairGen: number;
-      readonly action: 'setMode';
-      readonly mode: CompanionMode;
-    };
+interface CommandEnvelope {
+  readonly v: typeof PROTOCOL_VERSION;
+  readonly type: 'command';
+  readonly reqId: string;
+  readonly pairGen: number;
+  readonly epoch?: number;
+}
+
+export type CompanionCommandMessage = CommandEnvelope &
+  (
+    | { readonly action: 'setTorch'; readonly enabled: boolean }
+    | { readonly action: 'setZoom'; readonly value: number }
+    | { readonly action: 'setRotation'; readonly degrees: CameraRotationDegrees }
+    | { readonly action: 'shutter' }
+    | { readonly action: 'setMode'; readonly mode: CompanionMode }
+    | { readonly action: 'setLiveDesk'; readonly enabled: boolean }
+  );
 
 export interface CompanionCommandResultMessage {
   readonly v: typeof PROTOCOL_VERSION;
@@ -242,13 +223,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const ALLOWED_COMMAND_KEYS: Record<CompanionCommandMessage['action'], ReadonlySet<string>> = {
-  setTorch: new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'enabled']),
-  setZoom: new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'value']),
-  setRotation: new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'degrees']),
-  shutter: new Set(['v', 'type', 'reqId', 'pairGen', 'action']),
-  setMode: new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'mode']),
+const COMMAND_FIELD: Record<CompanionCommandMessage['action'], string | null> = {
+  setTorch: 'enabled',
+  setZoom: 'value',
+  setRotation: 'degrees',
+  shutter: null,
+  setMode: 'mode',
+  setLiveDesk: 'enabled',
 };
+const COMMAND_KEYS = new Set(['v', 'type', 'reqId', 'pairGen', 'action', 'epoch']);
+
+function isCommandAction(value: unknown): value is CompanionCommandMessage['action'] {
+  return typeof value === 'string' && Object.hasOwn(COMMAND_FIELD, value);
+}
 
 /**
  * Strictly validates an incoming owner-to-phone companion control command.
@@ -282,100 +269,50 @@ export function parseCompanionCommand(raw: unknown): CompanionCommandParseResult
     return { ok: false, reason: 'invalid_pair_gen', reqId: obj.reqId };
   }
 
-  const action = obj.action;
-  if (
-    action !== 'setTorch' &&
-    action !== 'setZoom' &&
-    action !== 'setRotation' &&
-    action !== 'shutter' &&
-    action !== 'setMode'
-  ) {
-    return { ok: false, reason: 'unknown_action', reqId: obj.reqId };
+  if (obj.epoch !== undefined && !(Number.isInteger(obj.epoch) && (obj.epoch as number) >= 1)) {
+    return { ok: false, reason: 'invalid_epoch', reqId: obj.reqId };
   }
 
-  const allowed = ALLOWED_COMMAND_KEYS[action];
+  const action = obj.action;
+  if (!isCommandAction(action)) {
+    return { ok: false, reason: 'unknown_action', reqId: obj.reqId };
+  }
   for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) {
+    if (!COMMAND_KEYS.has(key) && key !== COMMAND_FIELD[action]) {
       return { ok: false, reason: 'unknown_field', reqId: obj.reqId };
     }
   }
 
+  const reqIdValue = obj.reqId;
+  const base = {
+    v: PROTOCOL_VERSION,
+    type: 'command',
+    reqId: reqIdValue,
+    pairGen: obj.pairGen,
+    ...(obj.epoch !== undefined ? { epoch: obj.epoch as number } : {}),
+  } as const;
+  const reject = (reason: string) => ({ ok: false, reason, reqId: reqIdValue }) as const;
+
   switch (action) {
     case 'setTorch':
-      if (typeof obj.enabled !== 'boolean') {
-        return { ok: false, reason: 'invalid_enabled', reqId: obj.reqId };
-      }
-      return {
-        ok: true,
-        command: {
-          v: PROTOCOL_VERSION,
-          type: 'command',
-          reqId: obj.reqId,
-          pairGen: obj.pairGen,
-          action: 'setTorch',
-          enabled: obj.enabled,
-        },
-      };
-
+    case 'setLiveDesk':
+      return typeof obj.enabled === 'boolean'
+        ? { ok: true, command: { ...base, action, enabled: obj.enabled } }
+        : reject('invalid_enabled');
     case 'setZoom':
-      if (typeof obj.value !== 'number' || !Number.isFinite(obj.value)) {
-        return { ok: false, reason: 'invalid_zoom_value', reqId: obj.reqId };
-      }
-      return {
-        ok: true,
-        command: {
-          v: PROTOCOL_VERSION,
-          type: 'command',
-          reqId: obj.reqId,
-          pairGen: obj.pairGen,
-          action: 'setZoom',
-          value: obj.value,
-        },
-      };
-
+      return typeof obj.value === 'number' && Number.isFinite(obj.value)
+        ? { ok: true, command: { ...base, action, value: obj.value } }
+        : reject('invalid_zoom_value');
     case 'setRotation':
-      if (!isValidRotation(obj.degrees)) {
-        return { ok: false, reason: 'invalid_rotation', reqId: obj.reqId };
-      }
-      return {
-        ok: true,
-        command: {
-          v: PROTOCOL_VERSION,
-          type: 'command',
-          reqId: obj.reqId,
-          pairGen: obj.pairGen,
-          action: 'setRotation',
-          degrees: obj.degrees,
-        },
-      };
-
+      return isValidRotation(obj.degrees)
+        ? { ok: true, command: { ...base, action, degrees: obj.degrees } }
+        : reject('invalid_rotation');
     case 'shutter':
-      return {
-        ok: true,
-        command: {
-          v: PROTOCOL_VERSION,
-          type: 'command',
-          reqId: obj.reqId,
-          pairGen: obj.pairGen,
-          action: 'shutter',
-        },
-      };
-
+      return { ok: true, command: { ...base, action } };
     case 'setMode':
-      if (obj.mode !== 'camera' && obj.mode !== 'sketch') {
-        return { ok: false, reason: 'invalid_mode', reqId: obj.reqId };
-      }
-      return {
-        ok: true,
-        command: {
-          v: PROTOCOL_VERSION,
-          type: 'command',
-          reqId: obj.reqId,
-          pairGen: obj.pairGen,
-          action: 'setMode',
-          mode: obj.mode,
-        },
-      };
+      return obj.mode === 'camera' || obj.mode === 'sketch'
+        ? { ok: true, command: { ...base, action, mode: obj.mode } }
+        : reject('invalid_mode');
   }
 }
 

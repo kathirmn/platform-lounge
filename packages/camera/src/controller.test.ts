@@ -315,3 +315,76 @@ describe('packages/camera', () => {
     expect(mock.settings.torch).toBe(false);
   });
 });
+
+describe('live desk and recovery', () => {
+  const setup = () => {
+    const mock = createMockCameraTrack({ capabilities: { torch: true } });
+    const controller = new PhoneCameraController({ pairGen: 3, track: mock.track });
+    let n = 0;
+    const send = (action: object, extra: object = {}) =>
+      controller.handleCommand(
+        JSON.stringify({ v: 1, type: 'command', reqId: `req_${(n += 1)}`, pairGen: 3, ...action, ...extra })
+      );
+    return { ...mock, controller, send };
+  };
+  const start = { action: 'setLiveDesk', enabled: true };
+
+  it('never starts live and starts only on an explicit command', async () => {
+    const { controller, send } = setup();
+    expect(controller.isLive()).toBe(false);
+    expect((await send(start)).settings.live).toBe(true);
+  });
+
+  it.each([
+    ['Stop', { action: 'setLiveDesk', enabled: false }],
+    ['Sketch Pad', { action: 'setMode', mode: 'sketch' }],
+  ])('%s ends live and turns the torch off', async (_name, command) => {
+    const { controller, send, settings } = setup();
+    await send(start);
+    await send({ action: 'setTorch', enabled: true });
+    expect(settings.torch).toBe(true);
+    const result = await send(command);
+    expect(result.settings).toMatchObject({ live: false, torch: false });
+    expect(controller.isLive()).toBe(false);
+  });
+
+  it('pausing, backgrounding and revoking end live, and resuming does not restart it', async () => {
+    for (const stop of ['pause', 'hide', 'revoke'] as const) {
+      const { controller, send, track } = setup();
+      await send(start);
+      if (stop === 'pause') await controller.setPaused(true);
+      if (stop === 'hide') await controller.handleVisibilityHidden();
+      if (stop === 'revoke') await controller.revoke();
+      expect(controller.isLive()).toBe(false);
+      expect(track.enabled).toBe(false);
+      expect((await send(start)).status).toBe('failed');
+      await controller.setPaused(false);
+      expect(controller.isLive()).toBe(false);
+    }
+  });
+
+  it('discards commands queued before an interruption and accepts new ones', async () => {
+    const { controller, send } = setup();
+    const { epoch } = controller.getSettingsSnapshot();
+    await controller.handleVisibilityHidden();
+    await controller.setPaused(false);
+    for (const command of [{ action: 'shutter' }, start, { action: 'setTorch', enabled: true }]) {
+      expect(await send(command, { epoch })).toMatchObject({ status: 'failed', reason: 'stale_command' });
+    }
+    expect(controller.isLive()).toBe(false);
+    const fresh = controller.getSettingsSnapshot().epoch;
+    expect(await send({ action: 'shutter' }, { epoch: fresh })).toMatchObject({ status: 'applied' });
+    expect(await send({ action: 'shutter' }, { epoch: fresh, pairGen: 2 })).toMatchObject({ status: 'failed' });
+  });
+
+  it('keeps a reopened camera off until the student resumes it', async () => {
+    const { controller } = setup();
+    await controller.handleVisibilityHidden();
+    const { track } = createMockCameraTrack();
+    controller.replaceTrack(track);
+    expect(track.enabled).toBe(false);
+    await controller.setPaused(false);
+    expect(track.enabled).toBe(true);
+    expect(controller.capabilities.torch).toBe(false);
+  });
+});

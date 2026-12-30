@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 import {
   ExportPreviewMemoryManager,
+  buildLocalDeckPdf,
   buildLocalRevisionPdf,
   sanitizePdfText,
 } from './index.js';
@@ -104,5 +105,76 @@ describe('packages/export local offline PDF exporter (Phase 4D)', () => {
       Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: origCreate });
       Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: origRevoke });
     }
+  });
+});
+
+/** The text drawn on one sheet, in drawing order. */
+function sheetText(doc: PDFDocument, index: number): string {
+  const contents = doc.getPage(index).node.normalizedEntries().Contents!;
+  let out = '';
+  for (let i = 0; i < contents.size(); i += 1) {
+    const stream = contents.lookup(i);
+    if (!(stream instanceof PDFRawStream)) continue;
+    const ops = new TextDecoder('latin1').decode(decodePDFRawStream(stream).decode());
+    for (const [, hex] of ops.matchAll(/<([0-9A-Fa-f]+)> Tj/g)) {
+      out += `${Buffer.from(hex!, 'hex').toString('latin1')}\n`;
+    }
+  }
+  return out;
+}
+
+describe('multi-page deck PDF (Phase 6A)', () => {
+  const page = (n: number, followUp = false) => ({
+    imageBytes: TINY_PNG,
+    imageMimeType: 'image/png' as const,
+    correction: `Correction number ${n}`,
+    explanation: `Reason number ${n}`,
+    resolution: n % 2 ? ('group-answer' as const) : ('unresolved' as const),
+    ...(followUp ? { followUpQuestion: `Question for ${n}`, followUpAnswer: `Answer for ${n}` } : {}),
+  });
+
+  it.each([3, 5])('puts %i approved pages in deck order', async (count) => {
+    const pdf = await buildLocalDeckPdf(Array.from({ length: count }, (_, i) => page(i + 1)));
+    expect(new TextDecoder('latin1').decode(pdf.bytes.slice(0, 5))).toBe('%PDF-');
+    expect(pdf.pageCount).toBe(count);
+    const doc = await PDFDocument.load(pdf.bytes);
+    expect(doc.getPageCount()).toBe(count);
+    for (let n = 1; n <= count; n += 1) {
+      const text = sheetText(doc, n - 1);
+      expect(text).toContain(`Page ${n} of ${count}`);
+      expect(text).toContain(`Correction number ${n}`);
+      expect(text).toContain(n % 2 ? 'Status: Group answer' : 'Status: Unresolved');
+      expect(text).not.toContain(`Correction number ${n + 1}`);
+    }
+  });
+
+  it('puts every follow-up answer on the trailing sheet, away from its question', async () => {
+    const pdf = await buildLocalDeckPdf([page(1, true), page(2), page(3, true)]);
+    const doc = await PDFDocument.load(pdf.bytes);
+    expect(pdf.pageCount).toBe(5);
+    expect(sheetText(doc, 3)).toContain('Question for 3');
+    expect(sheetText(doc, 3)).not.toContain('Answer for');
+    const last = sheetText(doc, 4);
+    expect(last).toContain('Answer for 1');
+    expect(last).toContain('Answer for 3');
+  });
+
+  it('leaves out room links, secrets and anything that is not an export field', async () => {
+    const pdf = await buildLocalDeckPdf([1, 2, 3].map((n) => ({
+      ...page(n),
+      correction: 'See https://lounge.example/room/ABC234#secretsecretsecret1234 now',
+      nickname: 'SecretNickname',
+      guesses: 'RawGuessText',
+    })));
+    const doc = await PDFDocument.load(pdf.bytes);
+    const text = [0, 1, 2].map((i) => sheetText(doc, i)).join('') + new TextDecoder('latin1').decode(pdf.bytes);
+    for (const leak of ['secretsecret', '/room/', 'SecretNickname', 'RawGuessText', 'Exif']) {
+      expect(text).not.toContain(leak);
+    }
+    expect(doc.getAuthor()).toBeUndefined();
+  });
+
+  it('refuses an empty deck', async () => {
+    await expect(buildLocalDeckPdf([])).rejects.toThrow();
   });
 });

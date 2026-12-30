@@ -195,3 +195,81 @@ describe('packages/rtc', () => {
     peer.close();
   });
 });
+
+describe('live desk on a student link', () => {
+  function connect(localPeerId: string, remotePeerId: string) {
+    const mock = new MockRTCPeerConnection();
+    const video = {
+      direction: 'sendonly',
+      sender: {
+        track: null as MediaStreamTrack | null,
+        replaceTrack: vi.fn(async (track: MediaStreamTrack | null) => {
+          video.sender.track = track;
+        }),
+        getParameters: () => ({ encodings: [{}] }),
+        setParameters: vi.fn<(params: RTCRtpSendParameters) => Promise<void>>(async () => undefined),
+      },
+    };
+    const plainTransceiver = mock.addTransceiver.bind(mock);
+    const addTransceiver = vi.fn((trackOrKind: MediaStreamTrack | string) => {
+      if (typeof trackOrKind === 'string') return plainTransceiver();
+      video.sender.track = trackOrKind;
+      return video;
+    });
+    mock.addTransceiver = addTransceiver as unknown as typeof mock.addTransceiver;
+    const onSignalOffer = vi.fn();
+    const pc = new StudyPeerConnection({
+      localPeerId,
+      remotePeerId,
+      peerConnectionFactory: () => mock as unknown as RTCPeerConnection,
+      callbacks: {
+        onSignalOffer, onSignalAnswer: vi.fn(), onSignalIce: vi.fn(), onStateChange: vi.fn(),
+        onRemoteAudioStream: vi.fn(), onDataChannel: vi.fn(),
+      },
+    });
+    return { mock, pc, video, addTransceiver, onSignalOffer };
+  }
+  const track = {
+    kind: 'video', getSettings: () => ({ height: 1080 }),
+  } as unknown as MediaStreamTrack;
+
+  it('adds no video until a live desk starts, then stops it with replaceTrack(null)', async () => {
+    const { pc, video, addTransceiver } = connect('peer_b', 'peer_a');
+    expect(addTransceiver.mock.calls.every(([kind]) => kind === 'audio')).toBe(true);
+    await pc.setLiveDeskTrack(track);
+    expect(addTransceiver).toHaveBeenLastCalledWith(track, { direction: 'sendonly' });
+    await pc.setLiveDeskTrack(null);
+    expect(video.sender.replaceTrack).toHaveBeenLastCalledWith(null);
+    expect(video.direction).toBe('inactive');
+    await pc.setLiveDeskTrack(track);
+    expect(video.direction).toBe('sendonly');
+    await expect(pc.setLiveDeskTrack({ kind: 'audio' } as MediaStreamTrack)).rejects.toThrow();
+    pc.close();
+  });
+
+  it('limits bitrate, frame rate and size, and ranks video below voice', async () => {
+    const { pc, video } = connect('peer_b', 'peer_a');
+    await pc.setLiveDeskTrack(track);
+    await pc.setLiveDeskQuality({ height: 720, fps: 5, bitrate: 500_000 });
+    expect(video.sender.setParameters.mock.lastCall![0]).toMatchObject({
+      degradationPreference: 'maintain-resolution',
+      encodings: [{
+        maxBitrate: 500_000, maxFramerate: 5, scaleResolutionDownBy: 1.5,
+        priority: 'low', networkPriority: 'low',
+      }],
+    });
+    pc.close();
+  });
+
+  it('lets the polite end offer its own live desk', async () => {
+    const { mock, pc, onSignalOffer } = connect('peer_a', 'peer_b');
+    mock.onnegotiationneeded?.();
+    await Promise.resolve();
+    expect(onSignalOffer).not.toHaveBeenCalled();
+    await mock.setRemoteDescription({ type: 'answer', sdp: '' });
+    await pc.setLiveDeskTrack(track);
+    mock.onnegotiationneeded?.();
+    await vi.waitFor(() => expect(onSignalOffer).toHaveBeenCalledTimes(1));
+    pc.close();
+  });
+});

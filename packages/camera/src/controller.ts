@@ -29,13 +29,15 @@ export interface PhoneCameraControllerOptions {
  * - Strict pairGen matching and bounded seen-reqId deduplication (idempotent shutters)
  * - Honest applied / unsupported / unconfirmed / failed command results
  * - Torch forced OFF before pause, backgrounding (visibilitychange), sketch mode, or revocation
+ * - Live desk ends on pause, backgrounding, sketch mode or revocation and never restarts itself
+ * - Commands queued before an interruption are discarded, never replayed
  * - Video-only operation (never touches audio)
  */
 export class PhoneCameraController {
   public readonly pairGen: number;
-  public readonly capabilities: CameraCapabilities;
+  public capabilities: CameraCapabilities;
 
-  private readonly track: CameraTrackLike;
+  private track: CameraTrackLike;
   private readonly onStateChange?: (stateMsg: CompanionStateMessage) => void;
   private readonly seenReqIds = new BoundedReqIdSet();
 
@@ -44,6 +46,8 @@ export class PhoneCameraController {
   private paused = false;
   private revoked = false;
   private torchOn = false;
+  private live = false;
+  private epoch = 1;
 
   constructor(options: PhoneCameraControllerOptions) {
     if (options.track.kind !== 'video') {
@@ -83,7 +87,43 @@ export class PhoneCameraController {
       rotation: this.rotation,
       paused: this.paused,
       mode: this.mode,
+      live: this.live,
+      epoch: this.epoch,
     };
+  }
+
+  public isLive(): boolean {
+    return this.live;
+  }
+
+  /** Call when the link drops or the page is hidden. Older queued commands then fail as stale. */
+  public invalidateQueuedCommands(): void {
+    this.epoch += 1;
+  }
+
+  /** Ending the live desk always turns the torch off. Starting it is refused unless ready. */
+  public async setLive(live: boolean): Promise<boolean> {
+    if (!live) {
+      this.live = false;
+      await this.forceTorchOff();
+      return true;
+    }
+    if (this.revoked || this.paused || this.mode !== 'camera' || this.track.readyState !== 'live') {
+      return false;
+    }
+    this.live = true;
+    return true;
+  }
+
+  /** Browsers may end the camera while hidden. The student reopens it with an explicit tap. */
+  public replaceTrack(track: CameraTrackLike): void {
+    if (track.kind !== 'video') {
+      throw new Error('PhoneCameraController only accepts video tracks.');
+    }
+    this.track = track;
+    this.capabilities = readCameraCapabilities(track);
+    this.torchOn = false;
+    track.enabled = !this.revoked && !this.paused && this.mode === 'camera';
   }
 
   public getCapabilitiesMessage(): CompanionCapabilitiesMessage {
@@ -123,9 +163,11 @@ export class PhoneCameraController {
       return this.getStateMessage();
     }
     if (nextPaused) {
-      await this.forceTorchOff();
+      // Cut the picture first. Torch control can be slow on some phones.
+      this.live = false;
       this.paused = true;
       this.track.enabled = false;
+      await this.forceTorchOff();
     } else {
       this.paused = false;
       this.track.enabled = this.mode === 'camera';
@@ -145,9 +187,10 @@ export class PhoneCameraController {
       return this.getStateMessage();
     }
     if (nextMode === 'sketch') {
-      await this.forceTorchOff();
+      this.live = false;
       this.mode = 'sketch';
       this.track.enabled = false;
+      await this.forceTorchOff();
     } else {
       this.mode = 'camera';
       this.track.enabled = !this.paused;
@@ -162,6 +205,7 @@ export class PhoneCameraController {
    * forces torch OFF and pauses camera capture immediately.
    */
   public async handleVisibilityHidden(): Promise<CompanionStateMessage> {
+    this.invalidateQueuedCommands();
     return this.setPaused(true);
   }
 
@@ -170,9 +214,10 @@ export class PhoneCameraController {
       return;
     }
     this.revoked = true;
+    this.live = false;
     this.paused = true;
-    await this.forceTorchOff();
     this.track.enabled = false;
+    await this.forceTorchOff();
     try {
       this.track.stop();
     } catch {
@@ -237,6 +282,33 @@ export class PhoneCameraController {
       };
     }
     this.seenReqIds.add(cmd.reqId);
+
+    if (cmd.epoch !== undefined && cmd.epoch !== this.epoch) {
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: cmd.action,
+        status: 'failed',
+        settings: this.getSettingsSnapshot(),
+        reason: 'stale_command',
+      };
+    }
+
+    if (cmd.action === 'setLiveDesk') {
+      const applied = await this.setLive(cmd.enabled);
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'command-result',
+        reqId: cmd.reqId,
+        pairGen: this.pairGen,
+        action: 'setLiveDesk',
+        status: applied ? 'applied' : 'failed',
+        settings: this.getSettingsSnapshot(),
+        ...(applied ? {} : { reason: this.paused ? 'camera_paused' : 'camera_not_live' }),
+      };
+    }
 
     if (cmd.action === 'setMode') {
       await this.setMode(cmd.mode);

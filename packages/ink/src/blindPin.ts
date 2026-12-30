@@ -101,6 +101,8 @@ export interface BlindSummaryUpdateMessage {
   readonly pageId: string;
   readonly pageRevision: number;
   readonly summary: PageCorrectionSummary;
+  /** Sent when a link reopens. Fills empty notes and never replaces newer ones. */
+  readonly sync?: boolean;
 }
 
 export type BlindPinMessage =
@@ -201,6 +203,7 @@ export function parseBlindPinMessage(raw: string): BlindPinMessage | null {
         followUpQuestion,
         followUpAnswer,
       },
+      ...(obj.sync === true ? { sync: true } : {}),
     };
   }
 
@@ -387,6 +390,24 @@ export class BlindPinStore {
 
   public getSummary(): PageCorrectionSummary {
     return this.summary;
+  }
+
+  public hasNotes(): boolean {
+    const { correction, explanation, resolution, followUpQuestion, followUpAnswer } = this.summary;
+    return (
+      resolution !== EMPTY_CORRECTION_SUMMARY.resolution ||
+      Boolean(correction || explanation || followUpQuestion || followUpAnswer)
+    );
+  }
+
+  /** A returning student leaves a collecting round that the host has since closed. */
+  public dropClosedRound(openRounds: readonly string[]): boolean {
+    if (this.round?.phase !== 'collecting' || openRounds.includes(this.round.roundId)) {
+      return false;
+    }
+    this.round = null;
+    this.localDraft = { lockedStatus: 'thinking' };
+    return true;
   }
 
   public isPublicInkLocked(): boolean {
@@ -683,6 +704,9 @@ export class BlindPinStore {
 
   public applySummaryUpdate(msg: BlindSummaryUpdateMessage): boolean {
     if (!this.matchesPage(msg.roomEpoch, msg.pageId, msg.pageRevision)) {
+      return false;
+    }
+    if (msg.sync && this.hasNotes()) {
       return false;
     }
     this.summary = { ...msg.summary };

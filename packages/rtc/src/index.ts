@@ -28,4 +28,13 @@ export {
 } from './turnRecovery.js';
 export { studentNeighbors, DeliveryLedger } from './mesh/index.js';
 export { allLocal, classifyRoute, type Route } from './routeClassifier.js';
+export {
+  LIVE_DESK_LEVELS,
+  LiveDeskBroadcaster,
+  LiveDeskLadder,
+  liveDeskConstraints,
+  type LiveDeskLink,
+  type LiveDeskQuality,
+  type LiveDeskStatus,
+} from './liveDesk.js';
 export { previewConstraints, type LinkSample } from './lanTurbo.js';

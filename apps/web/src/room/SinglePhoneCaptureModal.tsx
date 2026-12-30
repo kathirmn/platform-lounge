@@ -4,7 +4,7 @@ import {
   sanitizeAndNormalizeImage,
   type CameraTrackLike,
 } from '@platform-lounge/camera';
-import type { PrivateDraftInput } from './PrivateDraftReview';
+import type { PrivateDraftInput } from '../deck/draftTray';
 
 interface SinglePhoneCaptureModalProps {
   readonly onCaptured: (draft: PrivateDraftInput) => void;

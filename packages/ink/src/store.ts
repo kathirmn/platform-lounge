@@ -116,6 +116,15 @@ export class InkPageStore {
     return true;
   }
 
+  /** Drops an author's strokes that they no longer have, such as undos made while apart. */
+  public retainAuthorStrokes(authorPeerId: string, strokeIds: readonly string[]): boolean {
+    const keep = new Set(strokeIds);
+    const next = this.strokes.filter((s) => s.authorPeerId !== authorPeerId || keep.has(s.strokeId));
+    if (next.length === this.strokes.length) return false;
+    this.strokes = next;
+    return true;
+  }
+
   public findLatestStrokeIdByAuthor(authorPeerId: string): string | null {
     for (let i = this.strokes.length - 1; i >= 0; i -= 1) {
       const candidate = this.strokes[i];

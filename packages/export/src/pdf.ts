@@ -1,4 +1,11 @@
-import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
+import {
+  PDFDocument,
+  StandardFonts,
+  rgb,
+  type PDFFont,
+  type PDFPage,
+  type RGB,
+} from 'pdf-lib';
 
 export type ExportResolution = 'group-answer' | 'unresolved';
 
@@ -19,7 +26,7 @@ export interface RevisionPdfInput {
 
 export interface RevisionPdfOutput {
   readonly bytes: Uint8Array;
-  readonly pageCount: 1 | 2;
+  readonly pageCount: number;
 }
 
 const A4_WIDTH = 595.28;
@@ -66,228 +73,222 @@ function wrapText(text: string, font: PDFFont, fontSize: number, maxWidth: numbe
   return lines;
 }
 
-/**
- * Generates a standards-compliant, offline-readable PDF entirely inside the browser
- * with zero external network calls.
- *
- * - Page 1: Approved composited study page + public ink, agreed correction,
- *   one-sentence explanation, and status (`Group answer` or `Unresolved`).
- * - Page 2 (only if `followUpQuestion` is non-empty): Follow-up check problem
- *   and cleanly separated answer.
- */
+const INK = rgb(0.12, 0.14, 0.18);
+const HEADING = rgb(0.1, 0.16, 0.28);
+const PRIVACY_FOOTER =
+  'Generated locally offline. Excludes participant names, raw guesses, and room links.';
+
+interface PdfFonts {
+  readonly regular: PDFFont;
+  readonly bold: PDFFont;
+}
+
+/** One approved page in deck order. */
 export async function buildLocalRevisionPdf(input: RevisionPdfInput): Promise<RevisionPdfOutput> {
-  const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle('Study Revision Sheet');
-  pdfDoc.setCreator('Local Offline Revision Export');
-  pdfDoc.setProducer('Platform Lounge Local Exporter');
+  return buildLocalDeckPdf([input]);
+}
 
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+/**
+ * Builds one offline PDF inside the browser with zero network calls.
+ *
+ * - One sheet per approved page, in deck order: the page with its public ink, agreed
+ *   correction, one-sentence explanation and status.
+ * - Optional follow-up problems after the pages. A single page keeps its problem and answer on
+ *   one sheet. A deck lists every problem first and puts all answers on the trailing sheet.
+ */
+export async function buildLocalDeckPdf(
+  pages: readonly RevisionPdfInput[]
+): Promise<RevisionPdfOutput> {
+  if (pages.length === 0) {
+    throw new Error('There are no approved pages to export.');
+  }
+  const doc = await PDFDocument.create();
+  doc.setTitle('Study Revision Sheet');
+  doc.setCreator('Local Offline Revision Export');
+  doc.setProducer('Platform Lounge Local Exporter');
+  const fonts: PdfFonts = {
+    regular: await doc.embedFont(StandardFonts.Helvetica),
+    bold: await doc.embedFont(StandardFonts.HelveticaBold),
+  };
 
-  const page1 = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
+  for (const [index, page] of pages.entries()) {
+    await drawStudyPage(
+      doc,
+      fonts,
+      page,
+      pages.length > 1 ? `Study Revision Sheet - Page ${index + 1} of ${pages.length}` : 'Study Revision Sheet'
+    );
+  }
 
-  // Header
-  const statusLabel =
-    input.resolution === 'group-answer' ? 'Status: Group answer' : 'Status: Unresolved';
-  const statusColor =
-    input.resolution === 'group-answer' ? rgb(0.08, 0.45, 0.25) : rgb(0.68, 0.36, 0.05);
+  const followUps = pages.flatMap((page, index) => {
+    const question = sanitizePdfText(page.followUpQuestion ?? '');
+    const answer = sanitizePdfText(page.followUpAnswer ?? '') || 'No answer recorded.';
+    return question ? [{ label: `Page ${index + 1}`, question, answer }] : [];
+  });
+  if (followUps.length > 0 && pages.length === 1) {
+    drawSingleFollowUp(doc, fonts, followUps[0]!);
+  } else if (followUps.length > 0) {
+    drawList(doc, fonts, 'Follow-up Check Problems', followUps.map((f) => [f.label, f.question]));
+    drawList(doc, fonts, 'Check Answers', followUps.map((f) => [f.label, f.answer]));
+  }
 
-  let cursorY = A4_HEIGHT - MARGIN;
-  page1.drawText('Study Revision Sheet', {
+  const bytes = await doc.save();
+  return { bytes, pageCount: doc.getPageCount() };
+}
+
+function addSheet(doc: PDFDocument, fonts: PdfFonts, title: string): PDFPage {
+  const sheet = doc.addPage([A4_WIDTH, A4_HEIGHT]);
+  sheet.drawText(title, {
     x: MARGIN,
-    y: cursorY - 16,
+    y: A4_HEIGHT - MARGIN - 16,
     size: 16,
-    font: fontBold,
+    font: fonts.bold,
     color: rgb(0.08, 0.12, 0.2),
   });
+  sheet.drawText(PRIVACY_FOOTER, {
+    x: MARGIN,
+    y: MARGIN - 10,
+    size: 8.5,
+    font: fonts.regular,
+    color: rgb(0.45, 0.5, 0.58),
+  });
+  return sheet;
+}
 
-  const badgeWidth = fontBold.widthOfTextAtSize(statusLabel, 10) + 16;
-  page1.drawRectangle({
+/** Draws a heading and wrapped body. Returns the y position below them. */
+function drawBlock(
+  sheet: PDFPage,
+  fonts: PdfFonts,
+  y: number,
+  heading: string,
+  body: string,
+  style: { size: number; headingSize: number; maxLines: number; color?: RGB }
+): number {
+  const lineHeight = style.size + (style.size > 10.5 ? 5 : 3.5);
+  sheet.drawText(heading, {
+    x: MARGIN,
+    y,
+    size: style.headingSize,
+    font: fonts.bold,
+    color: style.color ?? HEADING,
+  });
+  let cursor = y - lineHeight - 1;
+  for (const line of wrapText(body, fonts.regular, style.size, CONTENT_WIDTH).slice(0, style.maxLines)) {
+    sheet.drawText(line, { x: MARGIN, y: cursor, size: style.size, font: fonts.regular, color: INK });
+    cursor -= lineHeight;
+  }
+  return cursor;
+}
+
+async function drawStudyPage(
+  doc: PDFDocument,
+  fonts: PdfFonts,
+  input: RevisionPdfInput,
+  title: string
+): Promise<void> {
+  const sheet = addSheet(doc, fonts, title);
+  const agreed = input.resolution === 'group-answer';
+  const statusLabel = agreed ? 'Status: Group answer' : 'Status: Unresolved';
+  const statusColor = agreed ? rgb(0.08, 0.45, 0.25) : rgb(0.68, 0.36, 0.05);
+  const badgeWidth = fonts.bold.widthOfTextAtSize(statusLabel, 10) + 16;
+  const top = A4_HEIGHT - MARGIN;
+  sheet.drawRectangle({
     x: A4_WIDTH - MARGIN - badgeWidth,
-    y: cursorY - 20,
+    y: top - 20,
     width: badgeWidth,
     height: 20,
-    color: input.resolution === 'group-answer' ? rgb(0.92, 0.99, 0.95) : rgb(1, 0.96, 0.88),
+    color: agreed ? rgb(0.92, 0.99, 0.95) : rgb(1, 0.96, 0.88),
     borderColor: statusColor,
     borderWidth: 0.75,
   });
-  page1.drawText(statusLabel, {
+  sheet.drawText(statusLabel, {
     x: A4_WIDTH - MARGIN - badgeWidth + 8,
-    y: cursorY - 13.5,
+    y: top - 13.5,
     size: 10,
-    font: fontBold,
+    font: fonts.bold,
     color: statusColor,
   });
 
-  cursorY -= 32;
-
-  // Embedded approved page + public ink image
-  const embeddedImg =
+  const image =
     input.imageMimeType === 'image/png'
-      ? await pdfDoc.embedPng(input.imageBytes)
-      : await pdfDoc.embedJpg(input.imageBytes);
-
-  const maxImgHeight = 440;
-  const scale = Math.min(CONTENT_WIDTH / embeddedImg.width, maxImgHeight / embeddedImg.height, 1);
-  const drawW = embeddedImg.width * scale;
-  const drawH = embeddedImg.height * scale;
-  const imgX = MARGIN + (CONTENT_WIDTH - drawW) / 2;
-  const imgY = cursorY - drawH;
-
-  page1.drawRectangle({
+      ? await doc.embedPng(input.imageBytes)
+      : await doc.embedJpg(input.imageBytes);
+  const scale = Math.min(CONTENT_WIDTH / image.width, 440 / image.height, 1);
+  const width = image.width * scale;
+  const height = image.height * scale;
+  const imageY = top - 32 - height;
+  sheet.drawRectangle({
     x: MARGIN,
-    y: imgY - 4,
+    y: imageY - 4,
     width: CONTENT_WIDTH,
-    height: drawH + 8,
+    height: height + 8,
     color: rgb(0.97, 0.98, 0.99),
     borderColor: rgb(0.84, 0.88, 0.92),
     borderWidth: 0.75,
   });
-  page1.drawImage(embeddedImg, {
-    x: imgX,
-    y: imgY,
-    width: drawW,
-    height: drawH,
-  });
+  sheet.drawImage(image, { x: MARGIN + (CONTENT_WIDTH - width) / 2, y: imageY, width, height });
 
-  cursorY = imgY - 24;
-
-  // Agreed correction
-  const correctionText = sanitizePdfText(input.correction) || 'No correction recorded.';
-  page1.drawText('Agreed Correction', {
-    x: MARGIN,
-    y: cursorY,
-    size: 11,
-    font: fontBold,
-    color: rgb(0.1, 0.16, 0.28),
-  });
-  cursorY -= 15;
-  for (const line of wrapText(correctionText, fontRegular, 10.5, CONTENT_WIDTH).slice(0, 6)) {
-    page1.drawText(line, {
-      x: MARGIN,
-      y: cursorY,
-      size: 10.5,
-      font: fontRegular,
-      color: rgb(0.12, 0.14, 0.18),
-    });
-    cursorY -= 14;
-  }
-
-  cursorY -= 8;
-
-  // One-sentence explanation
-  const explanationText = sanitizePdfText(input.explanation) || 'No explanation recorded.';
-  page1.drawText('Why (One-sentence explanation)', {
-    x: MARGIN,
-    y: cursorY,
-    size: 11,
-    font: fontBold,
-    color: rgb(0.1, 0.16, 0.28),
-  });
-  cursorY -= 15;
-  for (const line of wrapText(explanationText, fontRegular, 10.5, CONTENT_WIDTH).slice(0, 6)) {
-    page1.drawText(line, {
-      x: MARGIN,
-      y: cursorY,
-      size: 10.5,
-      font: fontRegular,
-      color: rgb(0.12, 0.14, 0.18),
-    });
-    cursorY -= 14;
-  }
-
-  // Privacy footer
-  page1.drawText(
-    'Generated locally offline. Excludes participant names, raw guesses, and room links.',
-    {
-      x: MARGIN,
-      y: MARGIN - 10,
-      size: 8.5,
-      font: fontRegular,
-      color: rgb(0.45, 0.5, 0.58),
-    }
+  const style = { size: 10.5, headingSize: 11, maxLines: 6 };
+  const y = drawBlock(
+    sheet,
+    fonts,
+    imageY - 24,
+    'Agreed Correction',
+    sanitizePdfText(input.correction) || 'No correction recorded.',
+    style
   );
+  drawBlock(
+    sheet,
+    fonts,
+    y - 8,
+    'Why (One-sentence explanation)',
+    sanitizePdfText(input.explanation) || 'No explanation recorded.',
+    style
+  );
+}
 
-  // Page 2 (only when a follow-up check problem is provided)
-  const cleanQuestion = sanitizePdfText(input.followUpQuestion ?? '');
-  const cleanAnswer = sanitizePdfText(input.followUpAnswer ?? '');
-  let pageCount: 1 | 2 = 1;
+function drawSingleFollowUp(
+  doc: PDFDocument,
+  fonts: PdfFonts,
+  followUp: { question: string; answer: string }
+): void {
+  const sheet = addSheet(doc, fonts, 'Follow-up Check Problem');
+  const y = drawBlock(sheet, fonts, A4_HEIGHT - MARGIN - 42, 'Problem', followUp.question, {
+    size: 11,
+    headingSize: 12,
+    maxLines: 18,
+  });
+  // Keep the answer well below the problem.
+  const answerY = Math.min(y - 48, A4_HEIGHT * 0.42);
+  sheet.drawLine({
+    start: { x: MARGIN, y: answerY + 24 },
+    end: { x: A4_WIDTH - MARGIN, y: answerY + 24 },
+    thickness: 0.75,
+    color: rgb(0.8, 0.84, 0.88),
+  });
+  drawBlock(sheet, fonts, answerY, 'Check Answer', followUp.answer, {
+    size: 11,
+    headingSize: 12,
+    maxLines: 14,
+    color: rgb(0.08, 0.45, 0.25),
+  });
+}
 
-  if (cleanQuestion.length > 0) {
-    pageCount = 2;
-    const page2 = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
-    let y2 = A4_HEIGHT - MARGIN;
-
-    page2.drawText('Follow-up Check Problem', {
-      x: MARGIN,
-      y: y2 - 16,
-      size: 16,
-      font: fontBold,
-      color: rgb(0.08, 0.12, 0.2),
-    });
-    y2 -= 42;
-
-    page2.drawText('Problem', {
-      x: MARGIN,
-      y: y2,
-      size: 12,
-      font: fontBold,
-      color: rgb(0.1, 0.16, 0.28),
-    });
-    y2 -= 18;
-    for (const line of wrapText(cleanQuestion, fontRegular, 11, CONTENT_WIDTH).slice(0, 18)) {
-      page2.drawText(line, {
-        x: MARGIN,
-        y: y2,
-        size: 11,
-        font: fontRegular,
-        color: rgb(0.12, 0.14, 0.18),
-      });
-      y2 -= 16;
+function drawList(
+  doc: PDFDocument,
+  fonts: PdfFonts,
+  title: string,
+  items: readonly (readonly [string, string])[]
+): void {
+  const style = { size: 10.5, headingSize: 11, maxLines: 14 };
+  let sheet = addSheet(doc, fonts, title);
+  let y = A4_HEIGHT - MARGIN - 42;
+  for (const [heading, body] of items) {
+    const lines = Math.min(style.maxLines, wrapText(body, fonts.regular, style.size, CONTENT_WIDTH).length);
+    if (y - 15 - lines * 14 < MARGIN + 10) {
+      sheet = addSheet(doc, fonts, `${title} (continued)`);
+      y = A4_HEIGHT - MARGIN - 42;
     }
-
-    // Separate the check answer cleanly into the lower section of Page 2.
-    const answerYStart = Math.min(y2 - 48, A4_HEIGHT * 0.42);
-    page2.drawLine({
-      start: { x: MARGIN, y: answerYStart + 24 },
-      end: { x: A4_WIDTH - MARGIN, y: answerYStart + 24 },
-      thickness: 0.75,
-      color: rgb(0.8, 0.84, 0.88),
-    });
-
-    let ay = answerYStart;
-    page2.drawText('Check Answer', {
-      x: MARGIN,
-      y: ay,
-      size: 12,
-      font: fontBold,
-      color: rgb(0.08, 0.45, 0.25),
-    });
-    ay -= 18;
-    const answerDisplay = cleanAnswer || 'No answer recorded.';
-    for (const line of wrapText(answerDisplay, fontRegular, 11, CONTENT_WIDTH).slice(0, 14)) {
-      page2.drawText(line, {
-        x: MARGIN,
-        y: ay,
-        size: 11,
-        font: fontRegular,
-        color: rgb(0.12, 0.14, 0.18),
-      });
-      ay -= 16;
-    }
-
-    page2.drawText(
-      'Generated locally offline. Excludes participant names, raw guesses, and room links.',
-      {
-        x: MARGIN,
-        y: MARGIN - 10,
-        size: 8.5,
-        font: fontRegular,
-        color: rgb(0.45, 0.5, 0.58),
-      }
-    );
+    y = drawBlock(sheet, fonts, y, heading, body, style) - 10;
   }
-
-  const bytes = await pdfDoc.save();
-  return { bytes, pageCount };
 }

@@ -6,24 +6,23 @@ import {
   type CropRect,
 } from '@platform-lounge/camera';
 import type { CameraRotationDegrees } from '@platform-lounge/protocol';
-
-export interface PrivateDraftInput {
-  readonly draftId: string;
-  readonly source: 'companion-shutter' | 'companion-import' | 'single-phone-camera' | 'local-picker';
-  readonly label: string;
-  readonly bytes: Uint8Array;
-  readonly mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
-}
+import type {
+  ApprovedImage,
+  DraftEdits,
+  IncomingDraft,
+  PrivateDraftInput,
+} from '../deck/draftTray';
 
 interface PrivateDraftReviewProps {
-  readonly draft: PrivateDraftInput;
+  readonly item: IncomingDraft;
+  /** Where the photo goes, when it retakes something instead of adding a page. */
+  readonly replacing: string | null;
+  readonly waitingCount: number;
   readonly canShareWithRoom: boolean;
+  readonly deckFull: boolean;
   readonly onDiscard: () => void;
-  readonly onShareApproved: (approved: {
-    bytes: Uint8Array;
-    mimeType: 'image/jpeg' | 'image/png';
-    label: string;
-  }) => void;
+  readonly onShareApproved: (approved: ApprovedImage) => void;
+  readonly onAddToTray: (approved: ApprovedImage, edits: DraftEdits) => void;
 }
 
 const CROP_PRESETS: Array<{ id: string; label: string; crop: CropRect }> = [
@@ -54,15 +53,22 @@ function sourceLabel(source: PrivateDraftInput['source']): string {
 }
 
 export function PrivateDraftReview({
-  draft,
+  item,
+  replacing,
+  waitingCount,
   canShareWithRoom,
+  deckFull,
   onDiscard,
   onShareApproved,
+  onAddToTray,
 }: PrivateDraftReviewProps) {
-  const [cropPreset, setCropPreset] = useState<string>('full');
-  const [crop, setCrop] = useState<CropRect>(FULL_CROP);
-  const [rotation, setRotation] = useState<CameraRotationDegrees>(0);
-  const [inkBoost, setInkBoost] = useState(false);
+  const draft = item.input;
+  const [cropPreset, setCropPreset] = useState<string>(item.edits.cropId);
+  const [crop, setCrop] = useState<CropRect>(
+    () => CROP_PRESETS.find((preset) => preset.id === item.edits.cropId)?.crop ?? FULL_CROP
+  );
+  const [rotation, setRotation] = useState<CameraRotationDegrees>(item.edits.rotation);
+  const [inkBoost, setInkBoost] = useState(item.edits.inkBoost);
   const [showOriginalCompare, setShowOriginalCompare] = useState(false);
 
   const [renderedBytes, setRenderedBytes] = useState<Uint8Array | null>(null);
@@ -153,18 +159,13 @@ export function PrivateDraftReview({
     setRotation((prev) => (((prev + 90) % 360) as CameraRotationDegrees));
   };
 
-  const handleApprove = () => {
-    if (!renderedBytes) {
-      return;
-    }
-    const baseName = draft.label.replace(/\.[^.]+$/, '');
-    const approvedLabel = `${baseName}${inkBoost ? '-ink' : ''}.jpg`;
-    onShareApproved({
-      bytes: renderedBytes,
-      mimeType: renderedMime,
-      label: approvedLabel,
-    });
+  const approved: ApprovedImage | null = renderedBytes && {
+    bytes: renderedBytes,
+    mimeType: renderedMime,
+    label: `${draft.label.replace(/\.[^.]+$/, '')}${inkBoost ? '-ink' : ''}.jpg`,
   };
+  const isTrayDraft = item.target?.kind === 'draft';
+  const noRoom = deckFull && !item.target;
 
   return (
     <section
@@ -273,21 +274,42 @@ export function PrivateDraftReview({
         </div>
       )}
 
-      {!canShareWithRoom && (
+      {replacing && (
+        <p className="muted-text" data-testid="draft-replacing">
+          This photo replaces {replacing}.
+        </p>
+      )}
+      {noRoom && (
+        <p className="muted-text">The deck is full. Remove a page or discard this photo.</p>
+      )}
+      {!canShareWithRoom && !isTrayDraft && (
         <p className="muted-text" style={{ marginTop: '0.5rem' }}>
           Waiting for a classmate&apos;s DataChannel to connect before sharing.
         </p>
       )}
 
       <div className="action-row" style={{ marginTop: '0.85rem' }}>
+        {!isTrayDraft && (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={processing || !approved || !canShareWithRoom || noRoom}
+            onClick={() => approved && onShareApproved(approved)}
+            data-testid="draft-share-button"
+          >
+            {item.target ? `Replace ${replacing ?? 'page'} for everyone` : 'Share page with room'}
+          </button>
+        )}
         <button
           type="button"
-          className="btn btn-primary"
-          disabled={processing || !renderedBytes || !canShareWithRoom}
-          onClick={handleApprove}
-          data-testid="draft-share-button"
+          className={`btn ${isTrayDraft ? 'btn-primary' : 'btn-secondary'}`}
+          disabled={processing || !approved || noRoom}
+          onClick={() =>
+            approved && onAddToTray(approved, { cropId: cropPreset, rotation, inkBoost })
+          }
+          data-testid="draft-add-to-deck-button"
         >
-          Share page with room
+          {isTrayDraft ? 'Save draft' : 'Add to draft pages'}
         </button>
         <button
           type="button"
@@ -295,9 +317,14 @@ export function PrivateDraftReview({
           onClick={onDiscard}
           data-testid="draft-discard-button"
         >
-          Retake / Discard
+          {isTrayDraft ? 'Cancel' : 'Retake / Discard'}
         </button>
       </div>
+      {waitingCount > 0 && (
+        <p className="muted-text" data-testid="drafts-waiting">
+          {waitingCount} more {waitingCount === 1 ? 'photo' : 'photos'} waiting for review
+        </p>
+      )}
     </section>
   );
 }

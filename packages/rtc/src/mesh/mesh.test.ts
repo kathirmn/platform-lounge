@@ -26,3 +26,27 @@ it('suppresses duplicate and concurrent delivery, reopening only a failed edge',
   await fan();
   expect(send.mock.calls.flat()).toEqual(['a','b','c','b']);
 });
+
+it('resends only the pages a returning classmate is missing', async () => {
+  const ledger = new DeliveryLedger();
+  const sent: string[] = [];
+  const send = (key: string) => ledger.deliver(key, 'peer_b', async () => {
+    sent.push(key);
+    return true;
+  });
+  await send('page_1_r1');
+  await send('page_2_r1');
+  ledger.reconcile('page_1_r1', 'peer_b', true);
+  ledger.reconcile('page_2_r1', 'peer_b', false);
+  ledger.reconcile('page_3_r1', 'peer_b', true);
+  for (const key of ['page_1_r1', 'page_2_r1', 'page_3_r1']) await send(key);
+  expect(sent).toEqual(['page_1_r1', 'page_2_r1', 'page_2_r1']);
+
+  let finish: (ok: boolean) => void = () => undefined;
+  const slow = ledger.deliver('page_4_r1', 'peer_b', () => new Promise((resolve) => (finish = resolve)));
+  ledger.reconcile('page_4_r1', 'peer_b', false);
+  await send('page_4_r1');
+  expect(sent).not.toContain('page_4_r1');
+  finish(true);
+  await slow;
+});

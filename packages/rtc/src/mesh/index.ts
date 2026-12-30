@@ -8,20 +8,30 @@ export function studentNeighbors(self: string, roster: readonly string[]): Set<s
   return ids;
 }
 
-// Claim each page/recipient synchronously, even if two clicks precede a React render.
+// Claim each page version/recipient synchronously, even if two clicks precede a React render.
 export class DeliveryLedger {
-  private readonly claims = new Map<string, Set<string>>();
+  private readonly claims = new Map<string, Map<string, 'sending' | 'delivered'>>();
 
-  async deliver(pageId: string, peerId: string, send: () => Promise<boolean>): Promise<void> {
-    const peers = this.claims.get(pageId) ?? new Set<string>();
+  async deliver(pageKey: string, peerId: string, send: () => Promise<boolean>): Promise<void> {
+    const peers = this.claims.get(pageKey) ?? new Map<string, 'sending' | 'delivered'>();
     if (peers.has(peerId)) return;
-    peers.add(peerId);
-    this.claims.set(pageId, peers);
+    peers.set(peerId, 'sending');
+    this.claims.set(pageKey, peers);
     let delivered = false;
     try {
       delivered = await send();
     } finally {
-      if (!delivered) peers.delete(peerId);
+      if (delivered) peers.set(peerId, 'delivered');
+      else peers.delete(peerId);
     }
+  }
+
+  /** The recipient reported what it holds. An attempt still in flight keeps its claim. */
+  reconcile(pageKey: string, peerId: string, held: boolean): void {
+    const peers = this.claims.get(pageKey) ?? new Map<string, 'sending' | 'delivered'>();
+    this.claims.set(pageKey, peers);
+    if (peers.get(peerId) === 'sending') return;
+    if (held) peers.set(peerId, 'delivered');
+    else peers.delete(peerId);
   }
 }
