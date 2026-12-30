@@ -11,7 +11,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
 - [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5D local & live deployed automated checks pass; awaiting real-device 5G+ ↔ Wi-Fi TURN recovery and the physical 4-device Wi-Fi check)
 - [ ] Phase 6 — Scan a set of pages and pilot the app (`PENDING` — 6A–6C local & live deployed automated checks pass; awaiting real-device checks and the 6D campus pilot)
-- [ ] Phase 7 — Expand only after repeat use
+- [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge local & live deployed automated checks pass; awaiting physical multi-device face-grid & screen-share check)
 
 ---
 
@@ -410,3 +410,44 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Live tests — With `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev`, `npx playwright test tests/e2e/phase6.spec.ts tests/e2e/phase6d.spec.ts --workers=1` exited 1. Live Desk, recovery and the new Phase 6D test passed. The five-page test timed out waiting for the second guest name field before scanning. The isolated rerun `npx playwright test tests/e2e/phase6.spec.ts:261 --workers=1` exited 0 (1/1), including retake, missing-page recovery and PDF export. All four scenarios passed across the two runs. The original navigation timeout remains unexplained.
 - Limits and next step — No metered grants were issued. Provider accounts, card requirements and physical 5G+ ↔ Wi-Fi relay recovery remain unverified. Before that rehearsal configure an eligible provider, enable TURN and check the meter and grant limit. Use the guide with three consenting friend groups, address blockers, then observe 10–12 campus groups using the [anonymous scorecard](pilot/pilot-scorecard.md). Phase 7 remains unstarted.
 - Rollback — Disable TURN with `TURN_ENABLED=false` and revert `c3d1a87` to restore the previous Worker and web client together.
+
+### Phase 7A • Hangout lounge & Study mode transition
+
+- Status — PENDING strictly for the physical multi-device face-grid & screen-share check. Local and live deployed automated checks: **PASS**. (All existing `PENDING` statuses for Phases 3–6 preserved untouched.)
+- Revision and files — Commit `ce1769e` on `main` (zero code edits required during verification), build `phase7a-20261230-01`:
+  - Protocol & RTC: `packages/protocol/src/hangout.ts`, `packages/protocol/src/hangout.test.ts`, `packages/protocol/src/signaling.ts`, `packages/protocol/src/index.ts`, `packages/rtc/src/hangout.ts`, `packages/rtc/src/hangout.test.ts`, `packages/rtc/src/peerConnection.ts`, `packages/rtc/src/index.ts`
+  - Worker: `apps/worker/src/buildInfo.ts`, `apps/worker/src/index.ts`, `apps/worker/src/room/RoomDurableObject.ts`, `apps/worker/src/room/turnFallback.test.ts`
+  - Web UI: `apps/web/src/hangout/HangoutWorkspace.tsx`, `apps/web/src/hangout/hangout.css`, `apps/web/src/App.tsx`, `apps/web/src/room/RoomMediaPanel.tsx`, `apps/web/src/room/useStudyRoomRtc.ts`, `apps/web/src/room/pilot.ts`, `apps/web/src/room/pilot.test.ts`, `apps/web/src/signaling/client.ts`
+  - E2E & docs: `tests/e2e/phase7a.spec.ts`, `tests/e2e/phase5cd.spec.ts`, `tests/e2e/phase6d.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes (run serially in order) —
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run build` (`protocol` + `ink` + `export` + `camera` + `rtc` + `transfer` + `web` production bundle; Vite warned about bundle chunk size >500 kB) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: **165/165** tests passed across **28** files) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`; bindings `ROOMS`, `BUDGET`, `ASSETS`) → exit `0`
+  - `npx playwright test --workers=1` (full Phase 0–7A local regression suite against local `wrangler dev`: **21/21** tests passed in 3.6m) → exit `0`
+  - `curl -fsS https://platform-lounge.mnkathir2004.workers.dev/api/health` → exit `0`: `{"ok":true,"phase":"7A","buildId":"phase7a-20261230-01","turnProvider":"cloudflare","turnConfigured":false}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase7a.spec.ts --workers=1` (live deployed 3-person Hangout + Study transition test, `direct-only` policy, zero metered TURN grants used: **1/1** passed in 6.3s) → exit `0`
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (3 isolated pages: two `1280×800` desktop viewports + one `390×844` mobile viewport, synthetic media devices) against local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/`).
+  - Physical multi-device face-grid & screen-share check: **not yet run** (synthetic single-host Chromium media streams do not replace real multi-device cameras, screen/tab sharing, and acoustic checks).
+- Expected outcome and observed result —
+  - Hangout Lounge joins muted (`Mic muted`) with camera OFF and zero startup `getUserMedia` / `enumerateDevices` calls (`window.squad.calls === 0`).
+  - Face video toggles on/off cleanly across peers while keeping audio active (`remote-audio-count` stayed at `2`), and the third camera-off participant kept `calls === 0`.
+  - Screen/tab share starts cleanly, renders featured `SHARING SCREEN` video with non-zero `videoWidth` on remote peers, and stops all screen tracks cleanly across all three paths: explicit **Stop sharing** button, native track `ended` event, and **Switch to Study Mode**.
+  - Switching to **Study Mode** ended all face/screen video tracks cleanly and restored the Study canvas (`send-synthetic-page-button` → `study-canvas` visible on Guest); returning to **Hangout** cleared ephemeral chat (`[role=log]` empty) and allowed clean screen-share restart.
+  - Leaving the room ended all local tracks cleanly across all 3 participants.
+- Privacy and failure-path checks —
+  - Ephemeral P2P chat rendered XSS probe `<img src=x onerror=alert(1)>` strictly as plain text (`[role=log] img` count = `0`) and floating `🔥` reactions synced P2P across all 3 clients.
+  - Inspected all WebSocket frames (`framesent` & `framereceived`) across all 3 pages in both local and live runs: zero `hangout-chat`, `hangout-reaction`, `squad-secret`, `onerror=alert`, `🔥`, `data:` media URLs, or `turn-fallback-request` payloads ever crossed WebSocket signaling.
+  - Confirmed **0** console/page errors and **0px** horizontal overflow (`scrollWidth - innerWidth === 0`) at both desktop (`1280×800`) and mobile (`390×844`).
+- Earlier phase regressions — None. All 20 earlier Playwright E2E tests (Phase 0 through Phase 6D) and all 165 Vitest unit tests pass with zero code edits.
+- Missing evidence or failing test —
+  - **Physical multi-device face-grid & screen-share check to mark Phase 7A `PASS`**:
+    1. Open `https://platform-lounge.mnkathir2004.workers.dev/` on 2–3 physical devices (e.g., laptop Chrome + Android Chrome / iPhone Safari), start a **Hangout Lounge**, and join via invite link.
+    2. Confirm all devices join muted with camera OFF (zero startup prompts), then toggle face video on/off while speaking to confirm smooth voice + video grid without runaway echo.
+    3. Share a laptop screen/tab, verify remote devices see the featured stream clearly with no mobile horizontal overflow, stop via browser native stop and via **Switch to Study Mode**, send an ephemeral chat message + reaction, and confirm leaving stops all camera/mic indicators.
+    4. Record physical device/OS/browser results here to mark Phase 7A `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `ce1769e` to return cleanly to `31c4f68` (Phase 6D).
+  - **Next selectable step**: Physical multi-device Hangout check (and remaining Phase 3–6 real-device/pilot checks). Do **not** start Phase 7B automatically.
