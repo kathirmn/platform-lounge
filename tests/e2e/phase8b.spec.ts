@@ -353,12 +353,12 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
       await hostPage.getByTestId('hangout-tab-source').click();
       await hostPage.getByTestId('watch-url-input').fill('https://youtu.be/dQw4w9WgXcQ');
       await hostPage.getByTestId('watch-queue-add-button').click();
-      await hostPage.getByTestId('hangout-tab-queue').click();
+      await hostPage.getByTestId('watch-queue-toggle').click();
       await expect(hostPage.getByTestId('watch-queue-item')).toHaveCount(1);
 
       // On mobile Guest, open social drawer and switch to Up Next tab
       await guestPage.getByTestId('toggle-hangout-drawer').click();
-      await guestPage.getByTestId('hangout-tab-queue').click();
+      await guestPage.getByTestId('watch-queue-toggle').click();
       await expect(guestPage.getByTestId('watch-queue-item')).toHaveCount(1, { timeout: 10_000 });
       await guestPage.getByTestId('toggle-hangout-drawer').click();
 

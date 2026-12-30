@@ -156,10 +156,10 @@ export function RoomMediaPanel({
     if (!target) return null;
     if (target.kind === 'page') {
       const n = pageNumber(target.pageId);
-      return n ? `Replacing page ${n}` : 'Replacing page';
+      return n ? `page ${n}` : 'page';
     }
     const i = drafts.tray.findIndex((d) => d.draftId === target.draftId);
-    return i >= 0 ? `Replacing draft ${i + 1}` : 'Replacing draft';
+    return i >= 0 ? `draft ${i + 1}` : 'draft';
   };
 
   // Auto-open the contextual Blind Pin & Notes sheet when a Blind Pin round becomes active.
@@ -204,6 +204,14 @@ export function RoomMediaPanel({
       handleSaveToVault();
     }
   }, [saveVaultSignal, handleSaveToVault]);
+
+  useEffect(() => {
+    if (deck.length > 0 && typeof navigator !== 'undefined' && navigator.onLine) {
+      // Warm lazy PDF preview & exporter chunks so students can still export PDF if offline.
+      void import('../export/PdfPreviewModal').catch(() => undefined);
+      void import('@platform-lounge/export').catch(() => undefined);
+    }
+  }, [deck.length]);
 
   const lastOpenPdfSignalRef = useRef(0);
   useEffect(() => {
@@ -374,6 +382,17 @@ export function RoomMediaPanel({
         }}
         data-testid="page-file-input"
       />
+
+      {!reviewing && drafts.tray.length > 0 && drafts.closedTray === drafts.tray && (
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => onDraftsChange((prev) => ({ ...prev, closedTray: undefined }))}
+          data-testid="draft-tray-open"
+        >
+          Show drafts ({drafts.tray.length})
+        </button>
+      )}
 
       {drafts.retake && (
         <div className="study-inline-banner" role="status" data-testid="retake-armed">
@@ -607,7 +626,7 @@ export function RoomMediaPanel({
         </div>
       )}
 
-      {!reviewing && drafts.tray.length > 0 && (
+      {!reviewing && drafts.tray.length > 0 && drafts.closedTray !== drafts.tray && (
         <div className="studio-modal-scrim" role="dialog" aria-modal="true" aria-label="Private draft tray">
           <div className="studio-modal-body">
             <DraftTray
@@ -618,9 +637,15 @@ export function RoomMediaPanel({
               canPublish={hasOpenDataChannel}
               publishing={publishing}
               pageNumber={pageNumber}
-              onRetake={(draftId) =>
-                onDraftsChange((prev) => ({ ...prev, retake: { kind: 'draft', draftId } }))
-              }
+              onRetake={(draftId) => {
+                // Close the tray so the photo picker and camera can be used.
+                onDraftsChange((prev) => ({
+                  ...prev,
+                  retake: { kind: 'draft', draftId },
+                  closedTray: prev.tray,
+                }));
+              }}
+              onClose={() => onDraftsChange((prev) => ({ ...prev, closedTray: prev.tray }))}
               onEdit={(draftId) => onDraftsChange((prev) => editDraft(prev, draftId))}
               onMove={(draftId, delta) => onDraftsChange((prev) => moveDraft(prev, draftId, delta))}
               onRemove={(draftId) => onDraftsChange((prev) => removeDraft(prev, draftId))}

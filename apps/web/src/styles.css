@@ -2497,6 +2497,8 @@ body.room-viewport-locked #root {
 .studio-modal-scrim {
   position: fixed;
   inset: 0;
+  /* The 56px dock stays reachable, so Mute, Camera and Leave work while a dialog is open. */
+  bottom: 56px;
   z-index: 60;
   background: rgba(9, 9, 11, 0.72);
   backdrop-filter: blur(4px);

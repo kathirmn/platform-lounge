@@ -48,6 +48,8 @@ export interface DraftState {
   readonly incoming: readonly IncomingDraft[];
   readonly tray: readonly TrayDraft[];
   readonly retake: RetakeTarget | null;
+  /** The tray contents the owner closed. Any later change to the tray shows it again. */
+  readonly closedTray?: readonly TrayDraft[];
 }
 
 export const EMPTY_DRAFTS: DraftState = { incoming: [], tray: [], retake: null };

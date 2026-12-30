@@ -497,7 +497,7 @@ test('live desk: explicit start, and every way out stops all video', async ({ br
     (window as unknown as ProbeWindow).probe.cameras.map((t) => t.readyState))).toEqual(['ended']);
 
   // One device: a separate consent step, one stream per room, and Stop releases the camera.
-  await ada.page.getByTestId('study-stage-tab-live-desk').click();
+  await ada.page.getByTestId('study-stage-tab-livedesk').click();
   await ada.page.getByTestId('use-camera-live-desk-button').click();
   expect(await ada.page.evaluate(() => (window as unknown as ProbeWindow).probe.cameras.length)).toBe(0);
   await ada.page.getByTestId('confirm-camera-live-desk-button').click();
@@ -532,7 +532,7 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
 
   // A refused camera explains itself, and the next try works.
   await deny(ada.page, true);
-  await ada.page.getByTestId('study-stage-tab-live-desk').click();
+  await ada.page.getByTestId('study-stage-tab-livedesk').click();
   await ada.page.getByTestId('use-camera-live-desk-button').click();
   await ada.page.getByTestId('confirm-camera-live-desk-button').click();
   await expect(ada.page.getByTestId('live-desk-error')).toContainText('Camera permission was denied');
@@ -542,7 +542,7 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
   await hide(ada.page, 'hidden');
   await expectStopped(ada.page, owner.page);
   await hide(ada.page, 'visible');
-  await ada.page.getByTestId('study-stage-tab-live-desk').click();
+  await ada.page.getByTestId('study-stage-tab-livedesk').click();
   await expect(ada.page.getByTestId('live-desk-notice')).toContainText('background');
   expect(await outgoingVideo(ada.page)).toEqual([]);
 
@@ -590,10 +590,13 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
   await owner.page.getByTestId('mic-toggle-button').click();
   await expect(owner.page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'true');
   await owner.page.getByTestId('mic-toggle-button').click();
+  await owner.page.getByTestId('draft-tray-close').click();
+  // Read the deck while its strip is on screen. Going live moves the stage to Live Desk.
+  const before = await readDeck(owner.page);
+  expect(before).toHaveLength(2);
   await openStudyInspector(owner.page, 'phone');
   await owner.page.getByTestId('start-live-desk-button').click();
   await expectWatching(ada.page);
-  const before = await readDeck(owner.page);
   const sentBefore = (await sentPages(owner.page)).flat().length;
   await owner.page.evaluate(() => (window as unknown as ProbeWindow).probe.socket!.close(4000));
   // The browser reports the drop only once its closing handshake ends or times out.
@@ -606,17 +609,23 @@ test('recovery: denial, backgrounding and reconnects keep pages and never restar
   await openStudyInspector(owner.page, 'people');
   await expect(owner.page.locator('[data-testid=friend-link][data-state=connected]')).toBeVisible({ timeout: 20_000 });
   const expected = before.map((p, n) => ({ ...p, ink: n === 0 ? 2 : 0 }));
-  for (const { page } of [owner, ada]) await expect.poll(() => readDeck(page)).toEqual(expected);
+  for (const { page } of [owner, ada]) {
+    await page.getByTestId('study-stage-tab-deck').click();
+    await expect.poll(() => readDeck(page)).toEqual(expected);
+  }
   expect((await sentPages(owner.page)).flat()).toHaveLength(sentBefore);
   await owner.page.getByTestId('study-stage-tab-deck').click();
+  // The closed tray and its drafts survived the reconnect.
+  await owner.page.getByTestId('draft-tray-open').click();
   await expect(owner.page.getByTestId('draft-item')).toHaveCount(2);
+  await owner.page.getByTestId('draft-tray-close').click();
   await expect(owner.page.getByTestId('roster-peer-host')).toContainText('OwnerAlice (You)');
   await expect(owner.page.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
   expect(await owner.page.evaluate(() =>
     (window as unknown as ProbeWindow).probe.links.flatMap(({ pc }) => pc.getSenders())
       .filter((s) => s.track?.enabled && s.track.readyState === 'live').length)).toBe(0);
   await expect(ada.page.getByTestId('live-desk-indicator')).toHaveCount(0);
-  await owner.page.getByTestId('study-stage-tab-live-desk').click();
+  await owner.page.getByTestId('study-stage-tab-livedesk').click();
   await expect(owner.page.getByTestId('live-desk-notice')).toBeVisible();
   // The room ended that pairing, so the phone's camera went off.
   await expect(phone.page.getByTestId('companion-revoked-view')).toBeVisible();

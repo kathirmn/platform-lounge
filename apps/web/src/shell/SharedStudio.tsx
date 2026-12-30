@@ -964,7 +964,7 @@ export function SharedStudio({
 
         <button
           type="button"
-          className={`btn btn-compact dock-desktop-only ${rtc.isHandRaised ? 'btn-primary' : 'btn-secondary'}`}
+          className={`btn btn-compact ${rtc.isHandRaised ? 'btn-primary' : 'btn-secondary'}`}
           aria-pressed={rtc.isHandRaised}
           onClick={rtc.toggleRaiseHand}
           data-testid="raise-hand-button"

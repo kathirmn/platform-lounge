@@ -15,6 +15,8 @@ interface DraftTrayProps {
   readonly onMove: (draftId: string, delta: number) => void;
   readonly onRemove: (draftId: string) => void;
   readonly onPublish: () => void;
+  /** Hides the tray. The drafts are kept. */
+  readonly onClose: () => void;
 }
 
 function DraftThumb({ draft }: { readonly draft: TrayDraft }) {
@@ -35,6 +37,7 @@ export function DraftTray({
   onMove,
   onRemove,
   onPublish,
+  onClose,
 }: DraftTrayProps) {
   const overLimit = freeSlots < 0;
   return (
@@ -143,6 +146,9 @@ export function DraftTray({
         {publishing
           ? 'Publishing…'
           : `${deckSize > 0 ? 'Add to deck' : 'Publish'}: ${drafts.length} ${drafts.length === 1 ? 'page' : 'pages'}`}
+      </button>
+      <button type="button" className="btn btn-secondary" onClick={onClose} data-testid="draft-tray-close">
+        Close (keep drafts)
       </button>
     </section>
   );

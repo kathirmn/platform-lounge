@@ -14,14 +14,12 @@ declare global {
 async function ensureHangoutChatOpen(page: Page) {
   const input = page.getByLabel('Squad message');
   if (await input.isVisible().catch(() => false)) return;
-  const dockChat = page.getByTestId('toggle-hangout-drawer');
-  if (await dockChat.isVisible().catch(() => false)) {
-    await dockChat.click();
-  }
+  // Toggle only a closed drawer. Pressing it while open on another tab would close it.
   const chatTab = page.getByTestId('hangout-tab-chat');
-  if (await chatTab.isVisible().catch(() => false)) {
-    await chatTab.click();
+  if (!(await chatTab.isVisible().catch(() => false))) {
+    await page.getByTestId('toggle-hangout-drawer').click();
   }
+  await chatTab.click();
   await expect(input).toBeVisible();
 }
 
