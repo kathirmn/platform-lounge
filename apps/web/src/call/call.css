@@ -384,7 +384,8 @@
   }
 
   .call-self-pip.corner-top-right {
-    top: 16px;
+    /* Below the other tile's Full, PiP and Hide buttons. */
+    top: 64px;
     right: 16px;
   }
 
@@ -401,6 +402,11 @@
   .call-self-pip.corner-bottom-right {
     bottom: 84px;
     right: 16px;
+  }
+
+  .call-pip-actions .tile-ctrl-btn {
+    padding-inline: 6px;
+    font-size: 10px;
   }
 
   .call-share-desktop,

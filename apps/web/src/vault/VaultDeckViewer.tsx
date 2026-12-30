@@ -256,7 +256,13 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
             }}
             data-testid="vault-export-pdf"
           >
-            {exporting ? 'Exporting…' : 'Export PDF'}
+            {exporting ? (
+              'Exporting…'
+            ) : (
+              <span>
+                <span className="utility-desktop-only">Export </span>PDF
+              </span>
+            )}
           </button>
           <div className="vault-menu-wrap">
             <button

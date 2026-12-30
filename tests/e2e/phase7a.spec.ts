@@ -14,6 +14,8 @@ declare global {
 async function ensureHangoutChatOpen(page: Page) {
   const input = page.getByLabel('Squad message');
   if (await input.isVisible().catch(() => false)) return;
+  // Right after a mode switch the Hangout scene may not be drawn yet.
+  await expect(page.getByTestId('watch-together-stage')).toBeVisible();
   // Toggle only a closed drawer. Pressing it while open on another tab would close it.
   const chatTab = page.getByTestId('hangout-tab-chat');
   if (!(await chatTab.isVisible().catch(() => false))) {

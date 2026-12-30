@@ -2791,3 +2791,94 @@ body.room-viewport-locked #root {
   }
 }
 
+
+/* Phone layouts: everything in the dock, room header and vault bars fits 360px and up. */
+@media (max-width: 767px) {
+  .studio-dock .btn {
+    padding: 6px 4px;
+  }
+
+  /* The room code, mode switch and timer need the width, so "Connected" becomes a dot. */
+  .studio-utility-bar [data-testid='connection-status'].badge-success {
+    font-size: 0;
+    padding: 4px 6px;
+  }
+
+  .studio-utility-bar [data-testid='connection-status'].badge-success::before {
+    content: '●';
+    font-size: 12px;
+  }
+
+  .vault-viewer-bar {
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .vault-viewer-bar-left,
+  .vault-viewer-bar-right,
+  .vault-viewer-pager,
+  .vault-viewer-zoom,
+  .vault-scrubber-group,
+  .vault-zoom-group {
+    gap: 4px;
+  }
+
+  .vault-viewer-bar-left {
+    flex: 1;
+  }
+
+  .vault-viewer-bar-right {
+    flex-shrink: 0;
+  }
+
+  .vault-viewer-bar .btn,
+  .vault-viewer-bar .badge,
+  .vault-viewer-footer .btn {
+    padding-inline: 8px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .vault-viewer-footer {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .vault-scrubber-group,
+  .vault-zoom-group {
+    display: flex;
+    align-items: center;
+  }
+
+  /* Prev and Next cover paging on a phone. */
+  .vault-viewer-footer input[type='range'] {
+    display: none;
+  }
+}
+
+/* Narrow phones (360px). */
+@media (max-width: 380px) {
+  .studio-utility-bar {
+    padding: 0 4px;
+    gap: 2px;
+  }
+
+  .studio-utility-bar .utility-left,
+  .studio-utility-bar .utility-center,
+  .studio-utility-bar .utility-right {
+    gap: 2px;
+  }
+
+  .utility-code-btn {
+    padding: 4px;
+  }
+
+  .utility-code-btn .room-code {
+    font-size: 11px;
+    letter-spacing: 0;
+  }
+
+  .mode-segment button {
+    padding: 4px;
+  }
+}

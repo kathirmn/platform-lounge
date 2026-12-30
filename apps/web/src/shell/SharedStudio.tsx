@@ -969,7 +969,13 @@ export function SharedStudio({
           onClick={rtc.toggleRaiseHand}
           data-testid="raise-hand-button"
         >
-          {rtc.isHandRaised ? 'Lower hand' : 'Hand'}
+          {rtc.isHandRaised ? (
+            <span>
+              Lower<span className="utility-desktop-only"> hand</span>
+            </span>
+          ) : (
+            'Hand'
+          )}
         </button>
 
         {mode === 'study' && (
