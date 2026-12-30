@@ -633,6 +633,17 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
   - **Rollback**: Revert commit `f83d394` to return cleanly to `e8a3b68` (Phase 8A).
   - **Next selectable step**: Physical multi-device verification of Phases 8A–8B and formal Phase 6D campus pilot.
 
+### Phase 9 • Lounge design system and room transitions
+
+- Status — PENDING physical device and visual review. Automated local and deployed checks passed. Earlier physical checks remain open.
+- Revision and files — Main `01dd867` from `5e47910`. Updated the web shell, styles, profile, filmstrip, canvas, call, Hangout, companion, pairing and vault views, pilot report, Worker build metadata and tests. Git ignores `docs/design/stitch/`. No exports were staged or published. No protocol, RTC package, Worker room, TURN configuration, migration, vault sanitization or service worker changes.
+- Local evidence — Windows, Node 26.13.0, Playwright Chromium with synthetic devices. In order, `npm run lint` (three warnings), `npm run build` (largest JS chunk 428.60 kB, no 500 kB warning), `npm run typecheck`, `npm run test` (207/207 in 42 files), `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` and `npx playwright test --workers=1` (32/32 in 6.3 minutes) exited 0.
+- Failure paths and regressions — Earlier runs found unavailable jsdom storage on Node 26, 96px theater overflow, a drawing surface outside the viewport after publish and duplicate relay badges. Corrected test storage, drawer containment, initial canvas positioning and Study strip visibility. All 31 earlier scenarios passed in the final run.
+- Deployment — Pushed `01dd867`, waited 90 seconds and confirmed `GET /api/health` returned `{"ok":true,"phase":"9","buildId":"phase9-20261230-01","turnProvider":"cloudflare","turnConfigured":true}`. With `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev`, `npx playwright test tests/e2e/phase9.spec.ts --workers=1` exited 0 (1/1). The host selected direct-only before the guest knocked. No TURN fallback request appeared on either socket.
+- Observed — At 1280×800 and 390×844 the profile persisted, theme colors matched, and startup, profile and knock made no camera, microphone or device enumeration requests. Both participants kept the same two face videos, remote audio elements and live tracks through Study → Hangout → Study with no signaling reconnect. PrivateTime and saved vault pages rendered without horizontal overflow. Also checked landing width at 1440×900. No console or page errors in the Phase 9 scenario.
+- Limits — Same-machine Chromium does not establish pixel parity, frame pacing or physical camera behavior. Cameras started only in Hangout still stop on return to Study. Phone Publish sends private drafts to the owner for review. Live Desk starts from the owner. The inspector and chat navigation use section shortcuts. No physical rehearsal is counted.
+- Next check and rollback — Pair a laptop with Android Chrome and iPhone Safari, check the real QR and torch, capture and review a batch, then switch modes with active voice/video. Check portrait PiP, reduced motion, theater chat and offline PDF readability on each device. Revert `01dd867` to restore the Phase 8B client and build metadata together.
+
 
 
 
