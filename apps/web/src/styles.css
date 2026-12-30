@@ -2882,3 +2882,208 @@ body.room-viewport-locked #root {
     padding: 4px;
   }
 }
+
+/* Phones: the stage tabs, drawing tools, page and page strip all stay on one screen. */
+@media (max-width: 767px) {
+  /* Camera controls take one row, which scrolls sideways. */
+  .studio-filmstrip-slot .study-video-strip-bar,
+  .studio-filmstrip-slot .study-video-strip-bar .action-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .studio-filmstrip-slot .study-video-strip-bar > :not(.action-row) {
+    display: none;
+  }
+
+  .studio-filmstrip-slot .study-video-strip-bar .btn,
+  .studio-filmstrip-slot .study-video-strip-bar select {
+    flex-shrink: 0;
+  }
+
+  .study-canvas-shell .study-canvas-panel {
+    padding: 4px;
+    gap: 4px;
+    overflow-y: auto;
+  }
+
+  .study-canvas-shell .study-canvas-panel > .panel-header {
+    display: none;
+  }
+
+  .study-canvas-shell .canvas-toolbar {
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    margin: 0;
+    padding: 4px;
+  }
+
+  .study-canvas-shell .canvas-tool-group {
+    flex-wrap: nowrap;
+  }
+
+  .study-canvas-shell .canvas-toolbar > *,
+  .study-canvas-shell .canvas-toolbar .btn,
+  .study-canvas-shell .canvas-toolbar .color-swatch {
+    flex-shrink: 0;
+  }
+
+  .study-canvas-shell .study-canvas-stage {
+    min-height: 180px;
+  }
+
+  /* The page strip scrolls inside its own space instead of pushing the canvas away. */
+  .study-stage-footer {
+    max-height: 30%;
+  }
+}
+
+/*
+ * Deck stage sizing. The canvas takes the space that is left, and anything that cannot fit
+ * scrolls where the reader can reach it.
+ */
+.study-stage-viewport {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.study-stage-viewport > .study-deck-workspace {
+  overflow-y: auto;
+}
+
+.study-canvas-shell {
+  flex: 1 0 0;
+  min-height: 360px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.study-canvas-shell > .study-canvas-panel {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+}
+
+.study-canvas-shell .study-canvas-stage {
+  height: 100%;
+  min-height: 180px;
+  max-height: none;
+  aspect-ratio: auto;
+}
+
+.study-stage-footer {
+  flex-shrink: 0;
+  max-height: 35%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.study-stage-footer .deck-panel {
+  margin: 0;
+  padding: 6px 8px;
+}
+
+.study-stage-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.study-contextual-sheet {
+  flex-shrink: 0;
+  max-height: 50%;
+  overflow-y: auto;
+}
+
+@media (max-width: 1039px) {
+  .study-canvas-shell > .study-canvas-panel {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .study-canvas-shell .study-canvas-stage {
+    flex: 1;
+  }
+}
+
+@media (min-width: 1040px) {
+  .study-canvas-shell > .study-canvas-panel {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .study-canvas-shell .canvas-toolbar {
+    min-height: 0;
+    margin: 0;
+    overflow-y: auto;
+    justify-content: flex-start;
+  }
+}
+
+/* A compact page strip, so the canvas keeps most of the height. */
+.study-canvas-shell .study-canvas-panel > p {
+  display: none;
+}
+
+.study-stage-footer-actions {
+  order: -1;
+  flex-shrink: 0;
+}
+
+.study-stage-footer .deck-panel .panel-header {
+  margin: 0 0 4px;
+  padding: 0;
+}
+
+.study-stage-footer .deck-panel .section-title {
+  font-size: 0.8rem;
+}
+
+.study-stage-footer .deck-thumbs .deck-thumb {
+  flex: 0 0 84px;
+  padding: 3px;
+  gap: 2px;
+  font-size: 0.7rem;
+}
+
+.study-stage-footer .deck-thumb .deck-thumb-image {
+  height: 34px;
+  width: 100%;
+  object-fit: cover;
+}
+
+@media (max-width: 767px) {
+  .study-stage-footer-actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .study-stage-footer-actions .btn {
+    flex-shrink: 0;
+  }
+
+  .study-stage-footer .deck-panel .panel-header {
+    display: none;
+  }
+}
+
+@media (min-width: 1040px) {
+  .study-canvas-shell .canvas-toolbar,
+  .study-canvas-shell .canvas-tool-group {
+    flex-wrap: nowrap;
+  }
+
+  .study-canvas-shell .canvas-toolbar > * {
+    flex-shrink: 0;
+  }
+}

@@ -435,3 +435,10 @@
     animation: none;
   }
 }
+
+@media (max-width: 767px) {
+  /* Keep the other person's volume and Mute above the control bar. */
+  .call-stage-single > .participant-tile .participant-tile-footer {
+    padding-bottom: 84px;
+  }
+}
