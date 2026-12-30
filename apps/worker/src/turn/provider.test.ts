@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CloudflareTurnProvider, MockTurnProvider, createTurnProvider, isTurnConfigured } from './provider.js';
+import { turnProviderName, CloudflareTurnProvider, MockTurnProvider, createTurnProvider, isTurnConfigured } from './provider.js';
 
 const cloudflareBody = {
   iceServers: [
@@ -45,5 +45,43 @@ describe('TURN providers', () => {
     expect(isTurnConfigured(secrets)).toBe(false);
     expect(isTurnConfigured({ ...secrets, TURN_ENABLED: 'true' })).toBe(true);
     expect(createTurnProvider({ TURN_PROVIDER_MODE: 'mock' })).toBeInstanceOf(MockTurnProvider);
+  });
+});
+
+describe('pilot providers', () => {
+  it.each(['turnix', 'metered'])('maps %s responses without forwarding secrets', async (mode) => {
+    const env = { TURN_ENABLED: 'true', TURN_PROVIDER_MODE: mode, TURNIX_API_TOKEN: 'key-private',
+      TURNIX_PREFERRED_REGION: 'eu', METERED_APP_NAME: 'pilot', METERED_API_KEY: 'key-private' };
+    expect(turnProviderName({})).toBe('cloudflare');
+    expect(turnProviderName(env)).toBe(mode);
+    expect(isTurnConfigured(env)).toBe(true);
+    expect(isTurnConfigured({ ...env, TURN_ENABLED: 'false' })).toBe(false);
+    expect(isTurnConfigured({ TURN_ENABLED: 'true', TURN_PROVIDER_MODE: mode })).toBe(false);
+    const payload = mode === 'turnix'
+      ? { ...cloudflareBody, expiresAt: new Date(Date.now() + 3600000).toISOString() }
+      : cloudflareBody.iceServers;
+    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(payload))
+      .mockRejectedValueOnce(new Error('apiKey=key-private'));
+    vi.stubGlobal('fetch', mock);
+    try {
+      const provider = createTurnProvider(env)!;
+      const result = await provider.mint();
+      expect(result.iceServers).toEqual([cloudflareBody.iceServers[1]]);
+      expect(result.ttlSeconds).toBe(3600);
+      expect(JSON.stringify(result)).not.toContain('key-private');
+      const [url, init] = mock.mock.calls[0]!;
+      if (mode === 'turnix') {
+        expect(url).toBe('https://turnix.io/api/v1/credentials/ice');
+        expect(init?.method).toBe('POST');
+        expect(JSON.parse(String(init?.body))).toEqual({ ttl: 3600, preferred_region: 'eu' });
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer key-private');
+      } else {
+        expect(url).toBe('https://pilot.metered.live/api/v1/turn/credentials?apiKey=key-private');
+        expect(init?.method).toBe('GET');
+      }
+      await expect(provider.mint()).rejects.toMatchObject({ message: 'turn_provider_error', notIssued: false });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

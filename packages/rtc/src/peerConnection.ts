@@ -237,6 +237,14 @@ export class StudyPeerConnection implements LiveDeskLink {
     return this.role === 'polite';
   }
 
+  public diagnosticStates() {
+    return {
+      connectionState: this.pc.connectionState,
+      iceConnectionState: this.pc.iceConnectionState,
+      dataChannelState: this.dataChannel?.readyState ?? 'closed',
+    };
+  }
+
   public getState(): PeerConnectionState {
     return this.state;
   }

@@ -145,7 +145,7 @@ const RENEWAL_OPENS_AT = 0.7;
 
 const TURN_DENIED_MESSAGES: Record<TurnDeniedCode, string> = {
   unauthorized: 'This relay request is not allowed for that device.',
-  room_not_auto: 'This room allows direct connections only.',
+  direct_only: 'This room allows direct connections only.',
   turn_disabled: 'Relay connections are switched off right now.',
   turn_unavailable: 'Relay connections are not available on this server.',
   budget_exhausted: 'The relay allowance for this month is used up.',
@@ -976,7 +976,7 @@ export class RoomDurableObject {
 
         sendJson(ws, {
           v: PROTOCOL_VERSION,
-          type: 'authenticated',
+          type: 'authenticated', relayPolicy: meta.networkMode ?? 'auto',
           roomCode: record.roomCode,
           peerId: record.peerId,
           role: 'companion',
@@ -1042,7 +1042,7 @@ export class RoomDurableObject {
 
       sendJson(ws, {
         v: PROTOCOL_VERSION,
-        type: 'authenticated',
+        type: 'authenticated', relayPolicy: meta.networkMode ?? 'auto',
         roomCode: record.roomCode,
         peerId: record.peerId,
         role: record.role,
@@ -1067,6 +1067,15 @@ export class RoomDurableObject {
         return;
       }
 
+      case 'relay-policy': {
+        if (attachment.role !== 'host') {
+          sendError(ws, 'host_only', 'Only the host can change relay policy.');
+          return;
+        }
+        await this.ctx.storage.put(META_KEY, { ...meta, networkMode: msg.policy });
+        for (const peer of this.getAuthenticatedSockets()) sendJson(peer.ws, msg);
+        return;
+      }
       case 'wake-probe': {
         const rosterCount = this.getStudentSockets().length;
         sendJson(ws, {
@@ -1295,7 +1304,7 @@ export class RoomDurableObject {
       return;
     }
     if ((meta.networkMode ?? 'auto') !== 'auto') {
-      denyTo(ws, msg.targetPeerId, 'room_not_auto');
+      denyTo(ws, msg.targetPeerId, 'direct_only');
       return;
     }
 
@@ -1366,6 +1375,11 @@ export class RoomDurableObject {
 
       let credentials: TurnCredentials;
       try {
+        if ((await this.ctx.storage.get<RoomMeta>(META_KEY))?.networkMode === 'direct-only') {
+          await this.budget('settle', { reservationId, issued: false });
+          denyPair('direct_only');
+          return;
+        }
         credentials = await provider.mint();
       } catch (err) {
         // An unsettled reservation stays counted, so a failed call here only errs on caution.
@@ -1384,6 +1398,10 @@ export class RoomDurableObject {
           : null;
       if (!stillAuthorized?.ok || stillAuthorized.target.ws !== target.ws) return;
 
+      if ((await this.ctx.storage.get<RoomMeta>(META_KEY))?.networkMode === 'direct-only') {
+        denyPair('direct_only');
+        return;
+      }
       await this.ctx.storage.put(grantKey, {
         issuedAt: now,
         expiresAt: credentials.expiresAt,

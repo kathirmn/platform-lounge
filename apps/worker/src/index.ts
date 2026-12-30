@@ -1,7 +1,7 @@
 import { hasQuerySecret, isValidRoomCode } from '@platform-lounge/protocol';
 import { BUILD_ID, BUILD_PHASE } from './buildInfo.js';
 import { BudgetDurableObject } from './budget/BudgetDurableObject.js';
-import { isTurnConfigured, type TurnEnv } from './turn/provider.js';
+import { isTurnConfigured, turnProviderName, type TurnEnv } from './turn/provider.js';
 import { generateRoomCode } from './room/crypto.js';
 import { RoomDurableObject } from './room/RoomDurableObject.js';
 
@@ -68,6 +68,7 @@ export default {
           ok: true,
           phase: BUILD_PHASE,
           buildId: BUILD_ID,
+          turnProvider: turnProviderName(env),
           turnConfigured: isTurnConfigured(env),
         });
       }

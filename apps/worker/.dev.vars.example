@@ -31,3 +31,12 @@ TURN_MAX_GRANTS_PER_PERIOD=100
 # Automated tests only. "mock" returns unusable loopback credentials. Never set when deployed.
 # TURN_PROVIDER_MODE=mock
 # TURN_MOCK_TTL_SECONDS=20
+
+# Choose cloudflare (default), turnix or metered. All use the same budget gate.
+TURN_PROVIDER_MODE=cloudflare
+# Turnix bearer token (secret) and optional region code
+TURNIX_API_TOKEN=
+TURNIX_PREFERRED_REGION=
+# Metered app subdomain only and API key (secret)
+METERED_APP_NAME=
+METERED_API_KEY=

@@ -88,6 +88,43 @@ describe('per-pair TURN fallback', () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it.each(['metered', 'turnix'])('gates %s before requesting credentials', async (mode) => {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      const { openRoom } = world({ ...PILOT, TURN_PROVIDER_MODE: mode, TURN_MAX_GRANTS_PER_PERIOD: '0',
+        TURNIX_API_TOKEN: 'token', METERED_API_KEY: 'secret', METERED_APP_NAME: 'pilot' });
+      const { people } = await openRoom('ROOM01', 1);
+      await people[0]!.ask(people[1]!.id);
+      expect(people[0]!.socket.turn().at(-1)).toMatchObject({ code: 'budget_exhausted' });
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('persists host policy across joins and rejects guest and phone overrides', async () => {
+    const { openRoom, budget } = world();
+    const { people, pairPhone } = await openRoom('ROOM01', 1);
+    const host = people[0]!;
+    const guest = people[1]!;
+    await host.send({ type: 'relay-policy', policy: 'direct-only' });
+    expect(guest.socket.sent.at(-1)).toMatchObject({ policy: 'direct-only' });
+    const phone = await pairPhone();
+    expect(phone.socket.sent.at(-1)).toMatchObject({ relayPolicy: 'direct-only' });
+    for (const user of [guest, phone]) {
+      await user.send({ type: 'relay-policy', policy: 'auto' });
+      expect(user.socket.sent.at(-1)).toMatchObject({ code: 'host_only' });
+      await user.ask(host.id);
+      expect(user.socket.turn().at(-1)).toMatchObject({ code: 'direct_only' });
+    }
+    expect((await budget.status()).grants).toBe(0);
+    await host.send({ type: 'relay-policy', policy: 'auto' });
+    expect(phone.socket.sent.at(-1)).toMatchObject({ policy: 'auto' });
+    await guest.ask(host.id);
+    expect((await budget.status()).grants).toBe(1);
+  });
+
   it('issues nothing on join or pairing', async () => {
     const { openRoom, budget } = world();
     const { people, pairPhone } = await openRoom('ROOM01', 3);
@@ -161,7 +198,7 @@ describe('per-pair TURN fallback', () => {
     const [host, guest] = people as [(typeof people)[0], (typeof people)[0]];
     map.set('room:meta', { ...(map.get('room:meta') as object), networkMode: 'direct-only' });
     await host.ask(guest.id);
-    expect(host.socket.turn().at(-1)).toMatchObject({ code: 'room_not_auto' });
+    expect(host.socket.turn().at(-1)).toMatchObject({ code: 'direct_only' });
     await guest.send({ type: 'leave' });
     await guest.ask(host.id);
     expect(guest.socket.turn()).toEqual([]);

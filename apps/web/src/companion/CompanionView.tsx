@@ -269,10 +269,18 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     };
   }, [publishState]);
 
+  const cameraEpoch = useRef(0);
+  const [policy, setPolicy] = useState<'auto' | 'direct-only'>('auto');
   // Cleanup on unmount.
   useEffect(() => {
-    return () => {
+    const close = () => {
+      cameraEpoch.current++;
       void teardownAll();
+    };
+    window.addEventListener('pagehide', close);
+    return () => {
+      window.removeEventListener('pagehide', close);
+      close();
     };
   }, [teardownAll]);
 
@@ -325,8 +333,13 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     }
 
     let stream: MediaStream;
+    const epoch = cameraEpoch.current;
     try {
       stream = await openRearCamera();
+      if (cameraEpoch.current !== epoch) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
     } catch (err) {
       setErrorMessage(cameraErrorText(err));
       return;
@@ -361,6 +374,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       roomCode: redeemed.roomCode,
       sessionToken: '', // Companion uses single-use pairing ticket; fresh QR required if revoked.
       callbacks: {
+        onPolicy: setPolicy,
         onConnectionStateChange: (state) => {
           if (state !== 'disconnected' || clientRef.current !== client) return;
           // The room ends a pairing whose phone drops off, so the camera must not stay on.
@@ -843,6 +857,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
         <CompanionLinkBadge state={rtcState} />
       </div>
       <RouteBadge route={rtcState === 'connected' ? route : undefined} />
+      <p className="muted-text">Relay policy {policy === 'auto' ? 'Auto' : 'Direct only'}</p>
       <CompanionLinkDetails
         state={rtcState}
         diagnostics={diagnostics}

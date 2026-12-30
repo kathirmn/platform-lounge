@@ -21,6 +21,7 @@ export type ConnectionState =
   | 'disconnected';
 
 export interface SignalingCallbacks {
+  onPolicy?(policy: 'auto' | 'direct-only'): void;
   onConnectionStateChange(state: ConnectionState): void;
   onAuthenticated(info: {
     roomCode: string;
@@ -197,7 +198,11 @@ export class SignalingClient {
       }
 
       switch (msg.type) {
+        case 'relay-policy':
+          this.callbacks.onPolicy?.(msg.policy);
+          break;
         case 'authenticated':
+          this.callbacks.onPolicy?.(msg.relayPolicy ?? 'auto');
           this.reconnectAttempts = 0;
           this.callbacks.onConnectionStateChange('connected');
           this.callbacks.onAuthenticated({
@@ -327,6 +332,12 @@ export class SignalingClient {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  public setRelayPolicy(policy: 'auto' | 'direct-only') {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ v: 1, type: 'relay-policy', roomCode: this.roomCode, policy }));
     }
   }
 

@@ -1,3 +1,4 @@
+import { releaseMedia } from './pilot';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EMPTY_CORRECTION_SUMMARY,
@@ -638,8 +639,7 @@ export function useStudyRoomRtc({
         if (!page && !removed.includes(parsed.pageId)) orphans.push(key);
         else if (!page || page.meta.pageRevision > parsed.pageRevision) {
           imagesRef.current.delete(key);
-          // Let the current frame finish with the old picture before releasing it.
-          setTimeout(() => URL.revokeObjectURL(image.objectUrl), 2000);
+          URL.revokeObjectURL(image.objectUrl);
         }
       }
       for (const key of orphans.slice(0, -MAX_DECK_PAGES)) {
@@ -1016,27 +1016,31 @@ export function useStudyRoomRtc({
     [updateRemoteLives]
   );
 
+  const releaseSession = useCallback(() => {
+    activePeerIdRef.current = null;
+    stopLiveDeskRef.current();
+    for (const peerId of [...connectionsRef.current.keys()]) closePeer(peerId);
+    releaseMedia(localAudioTrackRef.current, imagesRef.current);
+    localAudioTrackRef.current = null;
+    deckRef.current.clear();
+    deferredRef.current = [];
+    queuesRef.current.clear();
+    earlyAnswers.current.clear();
+    namesRef.current.clear();
+    ledger.current = new DeliveryLedger();
+    hostIdRef.current = null;
+    viewedRef.current = null;
+    viewedIndexRef.current = 0;
+    navigatedRef.current = false;
+    autoOpenRef.current = null;
+  }, [closePeer]);
+
+  useEffect(() => () => releaseSession(), [releaseSession]);
+
   // Reconcile only the affected edges of the four-student mesh.
   useEffect(() => {
     if (!activePeerId) {
-      stopLiveDeskRef.current();
-      for (const peerId of [...connectionsRef.current.keys()]) closePeer(peerId);
-      localAudioTrackRef.current?.stop();
-      localAudioTrackRef.current = null;
-      for (const image of imagesRef.current.values()) URL.revokeObjectURL(image.objectUrl);
-      imagesRef.current.clear();
-      deckRef.current.clear();
-      deferredRef.current = [];
-      queuesRef.current.clear();
-      earlyAnswers.current.clear();
-      namesRef.current.clear();
-      ledger.current = new DeliveryLedger();
-      hostIdRef.current = null;
-      viewedRef.current = null;
-      viewedIndexRef.current = 0;
-      navigatedRef.current = false;
-      autoOpenRef.current = null;
-
+      releaseSession();
       isMutedRef.current = true;
       setIsMuted(true);
       setMicGranted(false);
@@ -1065,7 +1069,7 @@ export function useStudyRoomRtc({
     for (const remoteId of remoteIds) {
       ensurePeerConnection(remoteId);
     }
-  }, [activePeerId, peers, closePeer, ensurePeerConnection, refresh]);
+  }, [activePeerId, peers, closePeer, ensurePeerConnection, refresh, releaseSession]);
 
   // Preserve mute state across WebSocket signaling reconnects — never auto-unmute.
   useEffect(() => {
@@ -1128,6 +1132,7 @@ export function useStudyRoomRtc({
     setMicError(null);
 
     if (!localAudioTrackRef.current) {
+      const requestingPeer = activePeerIdRef.current;
       if (!window.isSecureContext) {
         setMicError(
           'Microphone access requires an HTTPS connection. Open this room via its https:// link.'
@@ -1162,6 +1167,10 @@ export function useStudyRoomRtc({
           } else {
             throw constraintErr;
           }
+        }
+        if (!requestingPeer || activePeerIdRef.current !== requestingPeer) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
         }
         const track = stream.getAudioTracks()[0] ?? null;
         if (!track) {
@@ -1250,6 +1259,7 @@ export function useStudyRoomRtc({
       );
 
       // Pages of students who left stay visible but do not use up the limit.
+      if (activePeerIdRef.current !== activePeerId) return false;
       const counted = deckRef.current
         .list()
         .filter((p) => p.publisherId === activePeerId || peersMapRef.current.has(p.publisherId));
@@ -1605,6 +1615,10 @@ export function useStudyRoomRtc({
     micError,
     overallRtcState,
     peerStates,
+    releaseSession,
+    diagnosticPeers: () => Array.from(connectionsRef.current, ([id, pc]) => ({
+      ...pc.diagnosticStates(), routeClass: routes[id] ?? 'unverified',
+    })),
     hasOpenDataChannel,
     remoteStreams,
     routes,

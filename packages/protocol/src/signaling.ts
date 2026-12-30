@@ -95,7 +95,15 @@ export interface ClientTurnFallbackRequestMessage {
   readonly requestId: string;
 }
 
+interface RelayPolicyMessage {
+  readonly v: 1;
+  readonly roomCode: string;
+  readonly type: 'relay-policy';
+  readonly policy: 'auto' | 'direct-only';
+}
+
 export type ClientSignalingMessage =
+  | RelayPolicyMessage
   | ClientTurnFallbackRequestMessage
   | ClientAuthMessage
   | ClientOfferMessage
@@ -107,6 +115,7 @@ export type ClientSignalingMessage =
   | ClientCompanionReadyMessage;
 
 export type SignalingErrorCode =
+  | 'host_only'
   | 'binary_not_allowed'
   | 'frame_too_large'
   | 'invalid_json'
@@ -127,6 +136,7 @@ export type SignalingErrorCode =
   | 'rate_limited';
 
 export interface ServerAuthenticatedMessage {
+  readonly relayPolicy?: 'auto' | 'direct-only';
   readonly v: typeof PROTOCOL_VERSION;
   readonly type: 'authenticated';
   readonly roomCode: string;
@@ -232,7 +242,7 @@ export interface ServerTurnCredentialsMessage {
 
 export type TurnDeniedCode =
   | 'unauthorized'
-  | 'room_not_auto'
+  | 'direct_only'
   | 'turn_disabled'
   | 'turn_unavailable'
   | 'budget_exhausted'
@@ -253,6 +263,7 @@ export interface ServerTurnDeniedMessage {
 }
 
 export type ServerSignalingMessage =
+  | RelayPolicyMessage
   | ServerTurnCredentialsMessage
   | ServerTurnDeniedMessage
   | ServerAuthenticatedMessage
@@ -325,6 +336,7 @@ const ALLOWED_KEYS: Record<ClientSignalingMessage['type'], ReadonlySet<string>> 
   answer: new Set(['v', 'type', 'roomCode', 'to', 'sdp']),
   ice: new Set(['v', 'type', 'roomCode', 'to', 'candidate']),
   leave: new Set(['v', 'type', 'roomCode']),
+  'relay-policy': new Set(['v', 'type', 'roomCode', 'policy']),
   'wake-probe': new Set(['v', 'type', 'roomCode']),
   'companion-ready': new Set(['v', 'type', 'roomCode', 'pairGen']),
   'companion-revoke': new Set(['v', 'type', 'roomCode', 'pairGen']),
@@ -444,6 +456,7 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
     parsed.type !== 'answer' &&
     parsed.type !== 'ice' &&
     parsed.type !== 'leave' &&
+    parsed.type !== 'relay-policy' &&
     parsed.type !== 'wake-probe' &&
     parsed.type !== 'companion-ready' &&
     parsed.type !== 'companion-revoke' &&
@@ -514,6 +527,11 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
         },
       };
 
+    case 'relay-policy':
+      if (parsed.policy !== 'auto' && parsed.policy !== 'direct-only') {
+        return { ok: false, code: 'invalid_field', message: 'Unknown relay policy.' };
+      }
+      return { ok: true, message: { v: 1, type: 'relay-policy', roomCode, policy: parsed.policy } };
     case 'wake-probe':
       return {
         ok: true,
@@ -713,6 +731,9 @@ export function parseServerSignalingMessage(raw: string): ServerSignalingMessage
     return null;
   }
   switch (parsed.type) {
+    case 'relay-policy':
+      return parsed.policy === 'auto' || parsed.policy === 'direct-only'
+        ? parsed as unknown as RelayPolicyMessage : null;
     case 'authenticated':
     case 'presence':
     case 'offer':

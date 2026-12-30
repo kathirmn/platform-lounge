@@ -14,7 +14,7 @@ import { BlindPinPanel } from '../canvas/BlindPinPanel';
 import { getPinColorForIndex } from '../canvas/pinColors';
 import { StudyCanvas, type RevealedPinMarker } from '../canvas/StudyCanvas';
 import { DeckStrip } from '../deck/DeckStrip';
-import { DraftTray } from '../deck/DraftTray';
+import { DraftTray } from '../deck/DraftTrayPanel';
 import {
   acceptReviewed,
   addToTray,

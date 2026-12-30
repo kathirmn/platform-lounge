@@ -1,3 +1,5 @@
+import { flushSync } from 'react-dom';
+import { pilotReport } from './room/pilot';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createSyntheticInviteUrl,
@@ -116,6 +118,8 @@ export function App({ userAgentOverride }: AppProps) {
   const [locationState, setLocationState] = useState(getRouteLocation);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle');
+  const [policy, setPolicy] = useState<'auto' | 'direct-only'>('auto');
+  const [copyReportStatus, setCopyReportStatus] = useState('');
   const [showPermissionHelp, setShowPermissionHelp] = useState(false);
 
   // Phase 1 form & live signaling state (kept strictly in memory).
@@ -262,6 +266,7 @@ export function App({ userAgentOverride }: AppProps) {
             setDoInstanceId(info.doInstanceId);
             setSignalingError(null);
           },
+          onPolicy: setPolicy,
           onPresence: (nextPeers) => {
             setPeers(nextPeers);
           },
@@ -460,7 +465,14 @@ export function App({ userAgentOverride }: AppProps) {
     }
   }, [guestNickname, parsedInvite, startSignalingSession, syncLocation]);
 
+  const { releaseSession } = rtc;
   const handleLeaveRoom = useCallback(() => {
+    releaseSession();
+    setCopyReportStatus('');
+    setShowPermissionHelp(false);
+    setHostNickname('');
+    setGuestNickname('');
+    setPolicy('auto');
     closeCompanionLink();
     setDrafts(EMPTY_DRAFTS);
     clientRef.current?.leave();
@@ -473,7 +485,31 @@ export function App({ userAgentOverride }: AppProps) {
     setActionError(null);
     setConnectionState('disconnected');
     navigateTo('/');
-  }, [closeCompanionLink, navigateTo]);
+  }, [closeCompanionLink, navigateTo, releaseSession]);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const leave = () => flushSync(handleLeaveRoom);
+    window.addEventListener('pagehide', leave);
+    return () => window.removeEventListener('pagehide', leave);
+  }, [activeSession, handleLeaveRoom]);
+
+  const copyReport = async () => {
+    const peersInfo = rtc.diagnosticPeers();
+    if (activeCompanion) peersInfo.push({
+      connectionState: activeCompanion.diagnostics.connectionState,
+      iceConnectionState: activeCompanion.diagnostics.iceConnectionState,
+      routeClass: activeCompanion.route,
+      dataChannelState: activeCompanion.controlChannel?.readyState ?? 'closed',
+    });
+    const health = await fetch('/api/health').then((res) => res.json()).catch(() => ({}));
+    const copied = await copyTextWithFallback(pilotReport({
+      health, userAgent, relayPolicy: policy, roomPeerCount: peers.length,
+      companionPaired: !!activeCompanion, deckPageCount: rtc.deck.length,
+      liveDeskActive: !!(rtc.liveDesk || rtc.remoteLiveDesk), peers: peersInfo,
+    }));
+    setCopyReportStatus(copied ? 'Report copied' : 'Clipboard unavailable');
+  };
 
   const handleWakeProbe = useCallback(() => {
     setSignalingError(null);
@@ -512,7 +548,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 6A–6C Deck &amp; Live Desk</span>
+          <span className="phase-pill">Phase 6D Study pilot</span>
         </div>
       </header>
 
@@ -572,6 +608,22 @@ export function App({ userAgentOverride }: AppProps) {
                       : 'Disconnected'}
               </span>
             </div>
+
+            <div className="action-row">
+              {activeSession.role === 'host' ? (
+                <label>Relay policy{' '}
+                  <select data-testid="relay-policy" value={policy} disabled={connectionState !== 'connected'}
+                    onChange={(e) => clientRef.current?.setRelayPolicy(
+                      e.target.value === 'direct-only' ? 'direct-only' : 'auto'
+                    )}>
+                    <option value="auto">Auto (Recommended)</option>
+                    <option value="direct-only">Direct only (Zero relay)</option>
+                  </select>
+                </label>
+              ) : <span>Relay policy</span>}
+              <span data-testid="active-policy">{policy === 'auto' ? 'Auto' : 'Direct only'}</span>
+            </div>
+            <p className="muted-text">Auto can request a relay when a direct link fails. Direct only blocks new grants and renewals. Existing grants may last until expiry.</p>
 
             {connectionState !== 'connected' && connectionState !== 'connecting' && (
               <div className="feedback" role="status" data-testid="connection-recovery">
@@ -1043,6 +1095,12 @@ export function App({ userAgentOverride }: AppProps) {
           </div>
           {showPermissionHelp ? (
             <div className="help-body" data-testid="permission-help-content">
+              {activeSession && <div className="action-row">
+                <button type="button" className="btn btn-secondary" onClick={copyReport}>
+                  Copy pilot debug report
+                </button>
+                <span role="status">{copyReportStatus}</span>
+              </div>}
               <p>
                 Even if no in-app browser banner appeared, some messaging apps restrict clipboard,
                 microphone, or camera permissions.
