@@ -7,6 +7,7 @@ import {
 import type { VaultDeckRecord } from './types';
 
 export interface VaultDeckViewerProps {
+  readonly exportNow?: boolean;
   readonly deck: VaultDeckRecord;
   readonly onClose: () => void;
   readonly onDelete: (vaultId: string) => void;
@@ -33,7 +34,7 @@ async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
   });
 }
 
-export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProps) {
+export function VaultDeckViewer({ deck, onClose, onDelete, exportNow }: VaultDeckViewerProps) {
   const [pageIndex, setPageIndex] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -204,6 +205,14 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
     renderCanvas();
   }, [renderCanvas, imageNonce]);
 
+  const started = useRef(false);
+  useEffect(() => {
+    if (exportNow && !started.current) {
+      started.current = true;
+      void handleExportOfflinePdf();
+    }
+  });
+
   const handleExportOfflinePdf = async () => {
     setExporting(true);
     setExportError(null);
@@ -271,7 +280,7 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
     >
       <div className="panel-header">
         <div>
-          <p className="eyebrow">Offline Study Vault · Read-only</p>
+          <p className="eyebrow">Offline • {deck.pageCount} pages</p>
           <h2 id="vault-viewer-heading" className="section-title" data-testid="vault-viewer-title">
             {deck.title}
           </h2>
@@ -290,6 +299,8 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
       </div>
 
       <div className="canvas-toolbar">
+        <input type="range" min={1} max={deck.pageCount} value={pageIndex+1} aria-label="Page"
+          onChange={e => setPageIndex(Number(e.target.value)-1)}/>
         <div className="canvas-tool-group">
           <button
             type="button"
@@ -378,6 +389,7 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
         />
       </div>
 
+      <details open className="vault-notes"><summary>Corrections and follow-up</summary>
       <dl className="pdf-summary-preview" data-testid="vault-page-notes">
         <div>
           <dt>Agreed correction</dt>
@@ -416,7 +428,7 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
             </dd>
           </div>
         )}
-      </dl>
+      </dl></details>
 
       {exportError && (
         <div className="feedback feedback-error" role="alert">
@@ -434,7 +446,7 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
           }}
           data-testid="vault-export-pdf"
         >
-          {exporting ? 'Exporting PDF…' : 'Export offline PDF'}
+          {exporting ? 'Exporting PDF…' : 'Export PDF'}
         </button>
         <button
           type="button"
@@ -450,7 +462,7 @@ export function VaultDeckViewer({ deck, onClose, onDelete }: VaultDeckViewerProp
           onClick={onClose}
           data-testid="vault-close-viewer"
         >
-          Close viewer
+          ← Back to Lounge
         </button>
       </div>
     </section>

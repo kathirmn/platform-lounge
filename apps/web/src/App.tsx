@@ -1,3 +1,7 @@
+import { computeTimerRemainingMs, formatTimerDisplay, type StudyTimerState } from '@platform-lounge/protocol';
+import { Profile, ModeIcon } from './profile/Profile';
+import { identity } from './profile/settings';
+import { Filmstrip } from './video/Filmstrip';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { InkTool } from '@platform-lounge/ink';
@@ -153,8 +157,11 @@ export function App({ userAgentOverride }: AppProps) {
   const [showPermissionHelp, setShowPermissionHelp] = useState(false);
 
   // Phase 1 form & live signaling state (kept strictly in memory).
-  const [hostNickname, setHostNickname] = useState('Host');
-  const [guestNickname, setGuestNickname] = useState('');
+  const [profileName, setProfileName] = useState(() => identity());
+  const [vaultCount, setVaultCount] = useState(0);
+  const [vaultVersion, setVaultVersion] = useState(0);
+  const [hostNickname, setHostNickname] = useState(profileName || 'Host');
+  const [guestNickname, setGuestNickname] = useState(profileName);
   const [busyAction, setBusyAction] = useState<'create' | 'join' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -163,7 +170,7 @@ export function App({ userAgentOverride }: AppProps) {
   const [mode, setMode] = useState<RoomMode>('study');
   const [previewMode, setPreviewMode] = useState<RoomMode>();
   const [presenter, setPresenter] = useState<string | null>(null);
-  const [faceVideoActive, setFaceVideoActive] = useState(false);
+  const studyCamera = useRef(false);
   const claim = useCallback((active: boolean) =>
     clientRef.current?.setRoomState({ type: 'stage-set', active }) ?? false, []);
   const [peers, setPeers] = useState<readonly PeerInfo[]>([]);
@@ -202,6 +209,8 @@ export function App({ userAgentOverride }: AppProps) {
   const [canvasTool, setCanvasTool] = useState<InkTool>('pen');
   const [roomLocked, setRoomLocked] = useState(false);
   const [kickedNotice, setKickedNotice] = useState<string | null>(null);
+  const jump = (selector: string) => document.querySelector(selector)?.scrollIntoView({block:'center'});
+  const trigger = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.click();
   const [sideRailOpen, setSideRailOpen] = useState(true);
   const [timerOpen, setTimerOpen] = useState(true);
   const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>({});
@@ -209,7 +218,7 @@ export function App({ userAgentOverride }: AppProps) {
   const [voiceMasterVolume, setVoiceMasterVolume] = useState(1);
   const [codeCopyStatus, setCodeCopyStatus] = useState<CopyStatus>('idle');
   const [joinCodeInput, setJoinCodeInput] = useState('');
-  const [joinCodeNickname, setJoinCodeNickname] = useState('');
+  const [joinCodeNickname, setJoinCodeNickname] = useState(profileName);
   const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
   const [pendingGuestKnock, setPendingGuestKnock] = useState<{
     readonly roomCode: string;
@@ -259,10 +268,15 @@ export function App({ userAgentOverride }: AppProps) {
   } = rtc;
   const phoneLiveRef = useRef(false);
   phoneLiveRef.current = rtc.liveDesk?.source === 'phone';
+  // A camera enabled only for Hangout does not grant consent for Study.
+  useEffect(() => {
+    if (!rtc.faceCameraActive) studyCamera.current = false;
+    else if (mode === 'study' && prevModeRef.current === 'study') studyCamera.current = true;
+  }, [mode, rtc.faceCameraActive]);
   const prevModeRef = useRef<RoomMode>(mode);
   useEffect(() => {
     if (prevModeRef.current !== mode) {
-      if (mode === 'study') {
+      if (mode === 'study' && (prevModeRef.current === 'call' || !studyCamera.current)) {
         stopFaceCamera();
       }
       prevModeRef.current = mode;
@@ -415,14 +429,15 @@ export function App({ userAgentOverride }: AppProps) {
 
   useEffect(() => {
     setPreviewMode(undefined);
-    if (!parsedInvite?.ok) return;
+    const code = pendingGuestKnock?.roomCode ?? (parsedInvite?.ok ? parsedInvite.roomCode : null);
+    if (!code) return;
     const abort = new AbortController();
-    void fetch(`/api/rooms/${parsedInvite.roomCode}/mode`, { signal: abort.signal })
+    void fetch(`/api/rooms/${code}/mode`, { signal: abort.signal })
       .then(r => r.json()).then(({ mode }) => {
         if (!abort.signal.aborted && (mode === 'study' || mode === 'hangout' || mode === 'call')) setPreviewMode(mode);
       }).catch(() => undefined);
     return () => abort.abort();
-  }, [parsedInvite]);
+  }, [parsedInvite, pendingGuestKnock]);
 
   const navigateTo = useCallback(
     (nextUrl: string) => {
@@ -717,8 +732,8 @@ export function App({ userAgentOverride }: AppProps) {
     releaseSession();
     setCopyReportStatus('');
     setShowPermissionHelp(false);
-    setHostNickname('');
-    setGuestNickname('');
+    setHostNickname(identity() || 'Host');
+    setGuestNickname(identity());
     setPolicy('auto');
     setRoomLocked(false);
     setPendingHostKnocks([]);
@@ -750,6 +765,20 @@ export function App({ userAgentOverride }: AppProps) {
   }, [activeSession]);
 
   const handleKnockDecision = useCallback((knockId: string, decision: 'approve' | 'deny') => {
+    const row = document.querySelector<HTMLElement>(`[data-testid="knock-request-${CSS.escape(knockId)}"]`);
+    if (row) {
+      const ghost = row.cloneNode(true) as HTMLElement;
+      ghost.inert = true;
+      ghost.removeAttribute('data-testid');
+      ghost.querySelectorAll('[data-testid]').forEach(el => el.removeAttribute('data-testid'));
+      const rect = row.getBoundingClientRect();
+      Object.assign(ghost.style, {position:'fixed', top:rect.top+'px', left:rect.left+'px',
+        width:rect.width+'px', zIndex:42, background:'var(--surface)'});
+      document.body.appendChild(ghost);
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      ghost.animate([{opacity:1},{opacity:0,transform:reduced ? 'none' : 'translateY(-8px)'}],
+        {duration: reduced ? 150 : 180}).finished.then(() => ghost.remove(), () => ghost.remove());
+    }
     clientRef.current?.sendKnockDecision(knockId, decision);
     setPendingHostKnocks((prev) => prev.filter((k) => k.knockId !== knockId));
   }, []);
@@ -889,7 +918,7 @@ export function App({ userAgentOverride }: AppProps) {
     });
     const health = await fetch('/api/health').then((res) => res.json()).catch(() => ({}));
     const copied = await copyTextWithFallback(pilotReport({
-      roomMode: mode, faceVideoActive, screenShareActive: !!presenter,
+      roomMode: mode, faceVideoActive: rtc.faceCameraActive, screenShareActive: !!presenter,
       health, userAgent, relayPolicy: policy, roomPeerCount: peers.length,
       companionPaired: !!activeCompanion, deckPageCount: rtc.deck.length,
       liveDeskActive: !!(rtc.liveDesk || rtc.remoteLiveDesk), peers: peersInfo,
@@ -929,14 +958,17 @@ export function App({ userAgentOverride }: AppProps) {
   }, [activeSession]);
 
   return (
-    <div className="page-shell">
+    <div className="page-shell" data-mode={activeSession ? mode : undefined}>
       <header className="top-bar">
         <div className="brand">
-          <span className="brand-dot" aria-hidden="true" />
+          <ModeIcon path="M4 21V3h10a6 6 0 010 12H9V8h5M9 19h11"/>
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 8B</span>
+
         </div>
         <div className="theme-control">
+          {!activeSession && !isRoomPath && !pendingGuestKnock && !isPairPath &&
+            <button className="vault-link" onClick={() => document.getElementById('saved-decks-heading')?.scrollIntoView()}>Offline Vault ({vaultCount})</button>}
+          <div className="theme-icon"><ModeIcon path="M20 14A9 9 0 0110 3a9 9 0 1010 11Z"/>
           <label className="theme-label" htmlFor="theme-select">
             Theme
           </label>
@@ -951,7 +983,21 @@ export function App({ userAgentOverride }: AppProps) {
             <option value="system">System</option>
             <option value="light">Light</option>
             <option value="dark">Dark</option>
-          </select>
+          </select></div>
+          <div className="identity"><Profile name={profileName} theme={themePreference} choose={setTheme}
+            reset={() => { setVaultCount(0); setVaultVersion(v => v+1); }}
+            save={name => { setProfileName(name); setHostNickname(name || 'Host'); setGuestNickname(name); setJoinCodeNickname(name); }}/>
+            {!activeSession && !isRoomPath && !pendingGuestKnock && !isPairPath && (<input
+                  id="host-nickname"
+                  type="text"
+                  aria-label="Your display name"
+                  maxLength={32}
+                  value={hostNickname}
+                  onChange={(e) => setHostNickname(e.target.value)}
+                  placeholder="Host"
+                  data-testid="host-nickname-input"
+                />)}
+          </div>
         </div>
       </header>
 
@@ -1023,7 +1069,17 @@ export function App({ userAgentOverride }: AppProps) {
                   </span>
                 </h1>
               </div>
+              <button className="copy-key" aria-label="Copy room code" onClick={() => trigger('copy-code-button')}>⧉</button>
+              {mode !== 'call' && <div className="segments mode-switch">
+                {(['study','hangout'] as const).map(m => <button key={m} disabled={activeSession.role !== 'host' || connectionState !== 'connected'}
+                  aria-pressed={m === mode} onClick={() => clientRef.current?.setRoomState({ type:'room-mode-set',mode:m })}>
+                  {m === 'study' ? 'StudyLounge' : 'Hangout'}</button>)}
+              </div>}
+              {mode === 'study' && <button className="timer-key" onClick={() => {
+                setSideRailOpen(true); setTimerOpen(true); requestAnimationFrame(() => jump('[data-testid=study-timer-panel]'));
+              }}><ClockPill timer={rtc.studyTimer}/></button>}
               <div className="canvas-meta-badges">
+                <small>{peers.length} connected</small>
                 {roomLocked && (
                   <span className="badge badge-warning" data-testid="room-locked-badge">
                     Room locked
@@ -1044,6 +1100,11 @@ export function App({ userAgentOverride }: AppProps) {
                         : 'Disconnected'}
                 </span>
               </div>
+              {mode === 'study' && <div className="utilities">
+                {activeSession.role === 'host' && <button className="btn btn-secondary btn-compact" onClick={() => trigger('room-lock-toggle')}>{roomLocked ? 'Unlock' : 'Lock'}</button>}
+                <button className="btn btn-secondary btn-compact" disabled={!rtc.deck.length} onClick={() => trigger('save-deck-vault-button')}>Save to Vault</button>
+                <button className="btn btn-primary btn-compact" disabled={!rtc.deck.length} onClick={() => trigger('open-pdf-preview-button')}>Export PDF</button>
+              </div>}
             </div>
 
             <div className="action-row">
@@ -1200,6 +1261,42 @@ export function App({ userAgentOverride }: AppProps) {
 
             <div className={`room-studio-layout ${sideRailOpen ? 'with-rail' : 'rail-collapsed'}`}>
               <div className="room-primary-stage">
+                {mode !== 'call' && <Filmstrip mode={mode}>
+                    <StudyVideoStrip
+                      hangout={mode === 'hangout'}
+                      activePeerId={activeSession.peerId}
+                      peers={peers}
+                      localFaceStream={rtc.localFaceStream}
+                      faceCameraActive={rtc.faceCameraActive}
+                      faceCameraBusy={rtc.faceCameraBusy}
+                      faceCameraError={rtc.faceCameraError}
+                      selfMirrored={rtc.selfMirrored}
+                      canFlipCamera={rtc.canFlipCamera}
+                      videoInputDevices={rtc.videoInputDevices}
+                      selectedCameraId={rtc.selectedCameraId}
+                      remoteFaceStreams={rtc.remoteFaceStreams}
+                      remoteFaceActive={rtc.remoteFaceActive}
+                      remoteMicMuted={rtc.remoteMicMuted}
+                      localMuted={rtc.isMuted && !rtc.pushToTalkActive}
+                      speakingByPeer={speakingByPeer}
+                      raisedHands={rtc.raisedHands}
+                      routes={rtc.routes}
+                      peerVolumes={peerVolumes}
+                      peerLocalMuted={peerLocalMuted}
+                      onToggleCamera={() => {
+                        void rtc.toggleFaceCamera();
+                      }}
+                      onFlipCamera={() => {
+                        void rtc.flipCamera();
+                      }}
+                      onToggleMirror={rtc.toggleSelfMirror}
+                      onSelectCamera={(id) => {
+                        void rtc.selectVideoInput(id);
+                      }}
+                      onPeerVolumeChange={handlePeerVolumeChange}
+                      onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
+                    />
+                </Filmstrip>}
                 {mode === 'call' && (
                   <Suspense
                     fallback={
@@ -1281,16 +1378,13 @@ export function App({ userAgentOverride }: AppProps) {
                       peers={peers}
                       links={rtc.links}
                       states={rtc.peerStates}
-                      routes={rtc.routes}
-                      muted={rtc.isMuted && !rtc.pushToTalkActive}
                       presenter={presenter}
                       speakingByPeer={speakingByPeer}
-                      raisedHands={rtc.raisedHands}
                       voiceMasterVolume={voiceMasterVolume}
                       onVoiceMasterVolumeChange={setVoiceMasterVolume}
                       claim={claim}
                       connected={connectionState === 'connected'}
-                      onFace={setFaceVideoActive}
+
                     />
                   </Suspense>
                 )}
@@ -1324,6 +1418,12 @@ export function App({ userAgentOverride }: AppProps) {
                         </span>
                       )}
                     </div>
+                    <div className="segments stage-tabs">
+                      <button onClick={() => {setStudyStageTab('deck'); jump('.study-canvas-panel');}}>Deck ({rtc.deck.length})</button>
+                      <button disabled={!studyScreen.isAnyoneSharing} onClick={() => setStudyStageTab('screen')}>Shared Screen</button>
+                      <button onClick={() => jump('[data-testid=live-desk-panel]')}>Live Desk</button>
+                      <button onClick={() => trigger('pick-page-button')}>+ Add page</button>
+                    </div>
                     {studyScreen.error && (
                       <p role="status" className="muted-text" style={{ marginBottom: '0.5rem' }}>
                         {studyScreen.error}
@@ -1345,39 +1445,7 @@ export function App({ userAgentOverride }: AppProps) {
                         onTabChange={setStudyStageTab}
                       />
                     )}
-                    <StudyVideoStrip
-                      activePeerId={activeSession.peerId}
-                      peers={peers}
-                      localFaceStream={rtc.localFaceStream}
-                      faceCameraActive={rtc.faceCameraActive}
-                      faceCameraBusy={rtc.faceCameraBusy}
-                      faceCameraError={rtc.faceCameraError}
-                      selfMirrored={rtc.selfMirrored}
-                      canFlipCamera={rtc.canFlipCamera}
-                      videoInputDevices={rtc.videoInputDevices}
-                      selectedCameraId={rtc.selectedCameraId}
-                      remoteFaceStreams={rtc.remoteFaceStreams}
-                      remoteFaceActive={rtc.remoteFaceActive}
-                      remoteMicMuted={rtc.remoteMicMuted}
-                      localMuted={rtc.isMuted && !rtc.pushToTalkActive}
-                      speakingByPeer={speakingByPeer}
-                      raisedHands={rtc.raisedHands}
-                      routes={rtc.routes}
-                      peerVolumes={peerVolumes}
-                      peerLocalMuted={peerLocalMuted}
-                      onToggleCamera={() => {
-                        void rtc.toggleFaceCamera();
-                      }}
-                      onFlipCamera={() => {
-                        void rtc.flipCamera();
-                      }}
-                      onToggleMirror={rtc.toggleSelfMirror}
-                      onSelectCamera={(id) => {
-                        void rtc.selectVideoInput(id);
-                      }}
-                      onPeerVolumeChange={handlePeerVolumeChange}
-                      onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
-                    />
+
                   </>
                 )}
                 <RoomMediaPanel voiceOnly={mode !== 'study'}
@@ -1456,6 +1524,11 @@ export function App({ userAgentOverride }: AppProps) {
 
               {sideRailOpen && (
                 <aside className="room-side-rail" aria-label="Room tools and roster" data-testid="room-side-rail">
+                  <div className="segments inspector">
+                    {mode === 'study' && <button onClick={() => jump('.companion-panel')}>Phone</button>}
+                    <button onClick={() => jump('.roster-box')}>People ({peers.length})</button>
+                    <button onClick={() => jump('.signaling-panel')}>Info</button>
+                  </div>
                   {timerOpen && (
                     <StudyTimer
                       isHost={activeSession.role === 'host'}
@@ -1608,6 +1681,11 @@ export function App({ userAgentOverride }: AppProps) {
             )}
 
             <nav className="room-control-dock" aria-label="Room controls" data-testid="room-control-dock">
+              <button className="btn btn-secondary btn-compact" aria-pressed={!rtc.isMuted} onClick={() => void rtc.toggleMic()}>{rtc.isMuted ? 'Mic' : 'Mute'}</button>
+              <button className="btn btn-secondary btn-compact" aria-pressed={rtc.faceCameraActive} disabled={rtc.faceCameraBusy} onClick={() => void rtc.toggleFaceCamera()}>Camera</button>
+              {mode === 'study' && <button className="btn btn-secondary btn-compact" onClick={() => {
+                setSideRailOpen(true); requestAnimationFrame(() => activeCompanion ? jump('.companion-panel') : trigger('pair-phone-button'));
+              }}>Phone QR</button>}
               <button
                 type="button"
                 className={`btn btn-compact ${rtc.isHandRaised ? 'btn-primary' : 'btn-secondary'}`}
@@ -1680,15 +1758,10 @@ export function App({ userAgentOverride }: AppProps) {
             aria-labelledby="knock-waiting-heading"
             data-testid="knock-waiting-screen"
           >
-            <p className="eyebrow">Waiting room</p>
-            <h1 id="knock-waiting-heading" className="hero-title">
-              Asking the host to let you into{' '}
-              <span className="room-code">{pendingGuestKnock.roomCode}</span>…
-            </h1>
-            <p className="lead-text">
-              Waiting as <strong>{pendingGuestKnock.displayName}</strong>. Your microphone and camera
-              stay off until you choose to enable them inside the room.
-            </p>
+            <span className="room-code pulse">{pendingGuestKnock.roomCode}</span>
+            <h1 id="knock-waiting-heading">Asking to join {previewMode === 'call' ? 'PrivateTime' : previewMode === 'study' ? 'StudyLounge' : previewMode === 'hangout' ? 'Hangout' : 'room'}</h1>
+            <p>Waiting for the host to approve your request.</p>
+            <p className="reassure">Joining as {pendingGuestKnock.displayName} • Mic muted • Camera off</p>
             <div className="action-row">
               <button
                 type="button"
@@ -1742,44 +1815,18 @@ export function App({ userAgentOverride }: AppProps) {
               </div>
             )}
             <section className="card" aria-labelledby="landing-heading" data-testid="landing-view">
-              <p className="eyebrow">Study Mode · 2–4 students</p>
-              <h1 id="landing-heading" className="hero-title">
-                Open a study room from a shared link
-              </h1>
-              <p className="lead-text">
-                Platform Lounge keeps study sessions lightweight and private. Camera and microphone
-                stay off at entry, and nothing is requested on page load.
-              </p>
-
-              <div className="status-callout" role="status">
-                Invite up to three classmates. Talk over direct WebRTC audio and share approved
-                pages with each friend. Your phone preview stays private.
-              </div>
-
-              <div className="field-group">
-                <label htmlFor="host-nickname" className="field-label">
-                  Your display name
-                </label>
-                <input
-                  id="host-nickname"
-                  type="text"
-                  className="text-input"
-                  maxLength={32}
-                  value={hostNickname}
-                  onChange={(e) => setHostNickname(e.target.value)}
-                  placeholder="Host"
-                  data-testid="host-nickname-input"
-                />
-              </div>
-
-              {actionError && (
-                <div className="feedback feedback-error" role="alert" data-testid="action-error">
-                  {actionError}
-                </div>
-              )}
-
-              <div className="action-stack">
-                <button
+              <h1 className="sr-only" id="landing-heading">Common Lounge</h1>
+              {actionError && <div role="alert" data-testid="action-error">{actionError}</div>}
+              <div className="modes"><article><ModeIcon path="M3 6h12v12H3z M15 10l6-3v10l-6-3"/><div><h2>PrivateTime</h2><p>Face-to-face video calls.</p></div><button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!!busyAction}
+                  onClick={() => void handleStartStudyRoom('call')}
+                  data-testid="start-call-button"
+                >
+                  Start video call
+                </button></article>
+<article><ModeIcon path="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/><div><h2>StudyLounge</h2><p>Shared canvas, scanner and focus timer.</p></div><button
                   type="button"
                   className="btn btn-primary"
                   disabled={busyAction !== null}
@@ -1789,58 +1836,18 @@ export function App({ userAgentOverride }: AppProps) {
                   data-testid="start-room-button"
                 >
                   {busyAction === 'create' ? 'Starting room…' : 'Start study room'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={!!busyAction}
-                  onClick={() => void handleStartStudyRoom('call')}
-                  data-testid="start-call-button"
-                >
-                  Start video call
-                </button>
-                <button className="btn btn-secondary" disabled={!!busyAction}
+                </button></article>
+<article><ModeIcon path="M3 4h18v16H3z M10 9l5 3-5 3z"/><div><h2>Hangout</h2><p>Watch together, share a screen and chat.</p></div><button className="btn btn-secondary" disabled={!!busyAction}
                   onClick={() => void handleStartStudyRoom('hangout')} data-testid="start-hangout-button">
                   Start hangout lounge
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={handleOpenSyntheticPreview}
-                  data-testid="preview-invite-action"
-                >
-                  Preview guest invite link
-                </button>
-              </div>
-
-              <div className="privacy-grid" aria-label="Privacy defaults">
-                <div className="privacy-item">
-                  <h2>No startup permissions</h2>
-                  <p>Opening a link never prompts for your microphone or camera.</p>
-                </div>
-                <div className="privacy-item">
-                  <h2>Fragment-only secrets</h2>
-                  <p>Invite tokens stay in the URL #fragment and are scrubbed after join.</p>
-                </div>
-                <div className="privacy-item">
-                  <h2>No server storage</h2>
-                  <p>Calls and shared study pages are never stored or recorded in the cloud.</p>
-                </div>
-              </div>
-            </section>
+                </button></article></div>
+                        </section>
             <section
               className="card"
               aria-labelledby="join-by-code-heading"
               data-testid="join-by-code-card"
             >
-              <p className="eyebrow">Have a room code?</p>
-              <h2 id="join-by-code-heading" className="section-title" style={{ fontSize: '1.2rem' }}>
-                Join with room code
-              </h2>
-              <p className="muted-text" style={{ marginTop: 0 }}>
-                Enter a 6-character room code to ask the host to let you in, or paste a full invite
-                link to join directly.
-              </p>
+              <h2 id="join-by-code-heading" className="sr-only">Join with room code</h2>
               <div className="join-code-grid">
                 <div className="field-group">
                   <label htmlFor="join-code-input" className="field-label">
@@ -1855,7 +1862,7 @@ export function App({ userAgentOverride }: AppProps) {
                       setJoinCodeInput(e.target.value);
                       if (joinCodeError) setJoinCodeError(null);
                     }}
-                    placeholder="e.g. ABC123 or https://…/room/ABC123#…"
+                    placeholder="Room code or invite link" onKeyDown={e => { if(e.key === "Enter" && !busyAction) void handleJoinByCodeSubmit(); }}
                     data-testid="join-code-input"
                   />
                 </div>
@@ -1893,11 +1900,19 @@ export function App({ userAgentOverride }: AppProps) {
                   }}
                   data-testid="join-code-submit-button"
                 >
-                  {busyAction === 'join' ? 'Requesting…' : 'Join room'}
+                  {busyAction === 'join' ? 'Requesting…' : 'Join'}
                 </button>
               </div>
             </section>
-            <VaultSection />
+            <VaultSection key={vaultVersion} onCount={setVaultCount} />
+            <div className="landing-footer"><button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleOpenSyntheticPreview}
+                  data-testid="preview-invite-action"
+                >
+                  Preview guest invite link
+                </button></div>
           </>
         ) : parsedInvite?.ok ? (
           <section
@@ -1922,7 +1937,7 @@ export function App({ userAgentOverride }: AppProps) {
                   </span>
                 </h1>
               </div>
-              <span className="badge badge-neutral">Invite link ready</span>
+              <span className="reassure">Mic muted  Camera off</span>
             </div>
 
             <p className="lead-text">
@@ -1930,10 +1945,8 @@ export function App({ userAgentOverride }: AppProps) {
               removed from browser history automatically.
             </p>
 
-            <section className="privacy-box" aria-labelledby="privacy-notice-heading">
-              <h2 id="privacy-notice-heading" className="section-title">
-                Before you join — privacy notice
-              </h2>
+            <details className="privacy-box" aria-labelledby="privacy-notice-heading">
+              <summary id="privacy-notice-heading">Before you join — privacy notice</summary>
               <ul className="privacy-list">
                 <li>
                   <strong>Direct connection visibility:</strong> Calls connect directly
@@ -1953,8 +1966,8 @@ export function App({ userAgentOverride }: AppProps) {
                   are never requested on page load.
                 </li>
               </ul>
-            </section>
-
+            </details>
+            <p className="muted-text">Zero server storage • Direct P2P</p>
             <div className="field-group">
               <label htmlFor="guest-nickname" className="field-label">
                 Your display name <span aria-hidden="true">*</span>
@@ -2126,3 +2139,13 @@ export function App({ userAgentOverride }: AppProps) {
 }
 
 export default App;
+
+function ClockPill({timer}: {timer: StudyTimerState}) {
+  const [now,setNow] = useState(Date.now);
+  useEffect(() => {
+    if (timer.status !== 'running') return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [timer.status]);
+  return <>{formatTimerDisplay(computeTimerRemainingMs(timer, now))} • {timer.phaseLabel}</>;
+}

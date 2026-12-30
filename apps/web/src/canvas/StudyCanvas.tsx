@@ -104,6 +104,16 @@ export function StudyCanvas({
   const [imageReadyNonce, setImageReadyNonce] = useState(0);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  // The draft tray disappears on publish. Bring the new drawing surface into
+  // view once, without moving it during edits, strip resizing or zoom changes.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (mode !== 'room' || !stage) return;
+    const bounds = stage.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight - 70) {
+      stage.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+  }, [mode]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
 

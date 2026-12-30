@@ -15,7 +15,7 @@
   border-radius: 0;
   border: none;
   padding: 0;
-  background: #06080f;
+  background: #0c0b0a;
   color: #f8fafc;
   display: flex;
   flex-direction: column;
@@ -37,7 +37,7 @@
   right: 0;
   z-index: 12;
   padding: 0.85rem 1rem;
-  background: linear-gradient(180deg, rgba(6, 8, 15, 0.82), rgba(6, 8, 15, 0));
+  background: linear-gradient(180deg, rgba(12, 11, 10, 0.82), rgba(12, 11, 10, 0));
   transition: opacity 0.25s ease;
 }
 
@@ -64,7 +64,7 @@
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  background: #0b1120;
+  background: #141210;
   border-radius: 12px;
   overflow: hidden;
   display: flex;
@@ -98,7 +98,7 @@
   position: absolute;
   inset: 0;
   z-index: 10;
-  background: rgba(6, 8, 15, 0.72);
+  background: rgba(12, 11, 10, 0.72);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -125,7 +125,7 @@
   bottom: 5.5rem;
   width: min(320px, calc(100vw - 1.7rem));
   z-index: 13;
-  background: rgba(15, 23, 42, 0.78);
+  background: rgba(26, 23, 21, 0.78);
   backdrop-filter: blur(10px);
   color: #f8fafc;
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -153,7 +153,7 @@
   gap: 0.65rem;
   padding: 0.6rem 0.75rem;
   border-radius: 10px;
-  background: var(--surface-alt);
+  background: var(--surface-subtle);
   border: 1px solid var(--border);
 }
 
@@ -164,12 +164,12 @@
   bottom: 0;
   z-index: 12;
   padding: 0.85rem 1rem;
-  background: linear-gradient(0deg, rgba(6, 8, 15, 0.88), rgba(6, 8, 15, 0));
+  background: linear-gradient(0deg, rgba(12, 11, 10, 0.88), rgba(12, 11, 10, 0));
   transition: opacity 0.25s ease;
 }
 
 .watch-stage-theater .watch-controls-bar {
-  background: rgba(15, 23, 42, 0.82);
+  background: rgba(26, 23, 21, 0.82);
   border-color: rgba(255, 255, 255, 0.16);
   color: #f8fafc;
 }
@@ -192,7 +192,7 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.75rem;
-  background: var(--surface-alt);
+  background: var(--surface-subtle);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -217,4 +217,17 @@
   background: var(--surface);
   border: 1px solid var(--border);
   font-size: 0.88rem;
+}
+.watch-stage .watch-chat-overlay {left:16px;right:auto;bottom:110px;max-width:calc(100% - 32px);color:#f4f1ec}
+.watch-stage .watch-controls-bar {gap:10px}
+.watch-stage .watch-queue-drawer {animation:enter .22s var(--ease)}
+.watch-stage [data-testid=watch-ducking-badge] {color:var(--accent);animation:fade .22s}
+.watch-stage .watch-mixer label {gap:4px;font-size:12px}
+.watch-stage input[type=range] {max-width:110px}
+.watch-stage .watch-mixer :has([data-testid=watch-autoduck-toggle]) {padding:6px 10px;background:#1a1715;border-radius:20px}
+.watch-stage .watch-header .badge-row {flex-wrap:wrap}
+@media(max-width:767px){
+ .watch-stage .watch-header {flex-wrap:wrap}
+ .watch-stage .watch-header .action-row {gap:4px;flex-wrap:wrap}
+ .watch-stage .watch-mixer {max-width:100%;gap:6px}
 }

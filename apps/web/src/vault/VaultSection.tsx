@@ -11,12 +11,14 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-export function VaultSection() {
+export function VaultSection({ onCount }: { onCount?: (n: number) => void }) {
+  const [exportNow, setExportNow] = useState(false);
   const [decks, setDecks] = useState<readonly VaultDeckSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [openDeck, setOpenDeck] = useState<VaultDeckRecord | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  useEffect(() => onCount?.(decks.length), [onCount, decks.length]);
   const refreshDecks = useCallback(async () => {
     setLoading(true);
     try {
@@ -74,7 +76,7 @@ export function VaultSection() {
         <div>
           <p className="eyebrow">Offline Study Vault · Browser only</p>
           <h2 id="saved-decks-heading" className="section-title">
-            Saved study decks ({decks.length})
+            Saved Offline Decks ({decks.length})
           </h2>
         </div>
         {decks.length > 0 && (
@@ -110,8 +112,8 @@ export function VaultSection() {
       {openDeck ? (
         <Suspense fallback={<p className="muted-text">Opening saved deck…</p>}>
           <VaultDeckViewer
-            deck={openDeck}
-            onClose={() => setOpenDeck(null)}
+            deck={openDeck} exportNow={exportNow}
+            onClose={() => { setOpenDeck(null); setExportNow(false); }}
             onDelete={(id) => {
               void handleDeleteDeck(id);
             }}
@@ -129,22 +131,23 @@ export function VaultSection() {
           {decks.map((deck) => (
             <li key={deck.vaultId} className="vault-item" data-testid="vault-deck-item">
               <div className="vault-item-meta">
-                <strong>{deck.title}</strong>
+                <strong>{deck.title}</strong><small>Offline</small>
                 <span className="muted-text">
                   {deck.pageCount} {deck.pageCount === 1 ? 'page' : 'pages'} · ~
                   {formatBytes(deck.approxBytes)} · {new Date(deck.savedAt).toLocaleDateString()}
                 </span>
               </div>
               <div className="action-row">
+                <button className="btn btn-secondary btn-compact" onClick={() => { setExportNow(true); void handleOpenDeck(deck.vaultId); }}>PDF</button>
                 <button
                   type="button"
                   className="btn btn-primary btn-compact"
                   onClick={() => {
-                    void handleOpenDeck(deck.vaultId);
+                    setExportNow(false); void handleOpenDeck(deck.vaultId);
                   }}
                   data-testid="vault-open-deck"
                 >
-                  Open offline
+                  Open
                 </button>
                 <button
                   type="button"

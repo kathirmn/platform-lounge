@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { SquadStore, reactions, type SocialKind, type PeerInfo } from '@platform-lounge/protocol';
-import { watchScreen, type StudyPeerConnection, type Route } from '@platform-lounge/rtc';
-import { RouteBadge } from '../room/RouteBadge';
+import { watchScreen, type StudyPeerConnection } from '@platform-lounge/rtc';
+
 import './hangout.css';
 
 const WatchTogetherStage = lazy(() =>
@@ -14,16 +14,13 @@ interface Props {
   peers: readonly PeerInfo[];
   links: Map<string, StudyPeerConnection>;
   states: Record<string, string>;
-  routes: Record<string, Route>;
-  muted: boolean;
   presenter: string | null;
   connected: boolean;
   speakingByPeer?: Readonly<Record<string, boolean>>;
-  raisedHands?: Readonly<Record<string, boolean>>;
   voiceMasterVolume?: number;
   onVoiceMasterVolumeChange?: (volume: number) => void;
   claim(active: boolean): boolean;
-  onFace(active: boolean): void;
+
 }
 
 function Playback({ stream, audio = false }: { stream: MediaStream; audio?: boolean }) {
@@ -50,23 +47,19 @@ export function HangoutWorkspace({
   peers,
   links,
   states,
-  routes,
-  muted,
   presenter,
   speakingByPeer = {},
-  raisedHands = {},
   voiceMasterVolume = 1,
   onVoiceMasterVolumeChange,
   claim,
   connected,
-  onFace,
+
 }: Props) {
   const [store] = useState(() => new SquadStore());
   const [, refresh] = useReducer(n => n + 1, 0);
   const [draft, setDraft] = useState('');
   const [floating, setFloating] = useState<Record<string,string>>({});
   const timers = useRef(new Set<number>());
-  const camera = useRef<MediaStream | null>(null);
   const display = useRef<MediaStream | null>(null);
   const releaseScreen = useRef<(() => void) | null>(null);
   const epoch = useRef(0);
@@ -132,22 +125,13 @@ export function HangoutWorkspace({
     return true;
   }, [claim, links, stopScreen]);
 
-  const stopCamera = useCallback(() => {
-    camera.current?.getTracks().forEach(t => { t.onended = null; t.stop(); });
-    camera.current = null;
-    onFace(false);
-    refresh();
-  }, [onFace]);
-
   useLayoutEffect(() => {
     if (!connected) return;
     const generation = epoch.current;
     const pending = timers.current;
     return () => {
       epoch.current = generation + 1;
-      stopCamera();
       stopScreen(false);
-      links.forEach(pc => pc.hangout.setFace(null, true));
       store.clear();
       pending.forEach(clearTimeout);
       pending.clear();
@@ -155,9 +139,7 @@ export function HangoutWorkspace({
       setBusy(false);
       setDraft('');
     };
-  }, [connected, links, stopCamera, stopScreen, store]);
-
-  const face = camera.current;
+  }, [connected, links, stopScreen, store]);
   const screen = display.current;
   useLayoutEffect(() => {
     if (!connected) return;
@@ -166,46 +148,35 @@ export function HangoutWorkspace({
     for (const [id, pc] of current) {
       pc.enableHangout();
       const link = pc.hangout;
-      link.onChange = refresh;
       link.onSocial = (kind, raw) => accept(id, kind, raw);
-      link.setFace(face?.getVideoTracks()[0] ?? null, muted);
       link.setDisplay(presenter === me ? screen : null);
     }
     return () => {
       for (const [, pc] of current) {
-        pc.hangout.onChange = undefined;
+
         pc.hangout.onSocial = undefined;
       }
     };
-  }, [states, peers, links, presenter, me, connected, muted, face, screen, accept, stopScreen]);
+  }, [states, peers, links, presenter, me, connected, screen, accept, stopScreen]);
 
-  async function start(isScreen: boolean) {
+  async function start() {
     const generation = epoch.current;
     setBusy(true);
     setNotice('');
     try {
-      const stream = isScreen
-        ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: hint === 'motion' ? 30 : 10 } }, audio: true })
-        : await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 },
-          height: { ideal: 360 }, frameRate: { ideal: 15, max: 24 } }, audio: false });
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: hint === 'motion' ? 30 : 10 } }, audio: true });
       const track = stream.getVideoTracks()[0];
-      if (!track || generation !== epoch.current || track.readyState === 'ended' || (isScreen && !claim(true))) {
+      if (!track || generation !== epoch.current || track.readyState === 'ended' || !claim(true)) {
         stream.getTracks().forEach(t => t.stop());
         return;
       }
-      if (isScreen) {
-        display.current = stream;
-        setLocalWatchStreaming(false);
-        track.contentHint = hint;
-        releaseScreen.current = watchScreen(stream, () => {
-          releaseScreen.current = null;
-          stopScreen();
-        });
-      } else {
-        camera.current = stream;
-        track.onended = stopCamera;
-        onFace(true);
-      }
+      display.current = stream;
+      setLocalWatchStreaming(false);
+      track.contentHint = hint;
+      releaseScreen.current = watchScreen(stream, () => {
+        releaseScreen.current = null;
+        stopScreen();
+      });
       refresh();
     } catch {
       if (generation === epoch.current) setNotice('Capture cancelled or unavailable. Check browser permissions and try again.');
@@ -221,10 +192,8 @@ export function HangoutWorkspace({
 
   return <section className="lounge">
     <div className="action-row">
-      <button className="btn btn-primary" disabled={!face && (busy || !connected)}
-        onClick={() => face ? stopCamera() : void start(false)}>{face ? 'Camera off' : 'Turn on camera'}</button>
       <button className="btn btn-secondary" disabled={!screen && (!supported || !!presenter || busy || !connected)}
-        onClick={() => screen ? stopScreen() : void start(true)}>{screen && !localWatchStreaming ? 'Stop sharing' : 'Share screen / tab'}</button>
+        onClick={() => screen ? stopScreen() : void start()}>{screen && !localWatchStreaming ? 'Stop sharing' : 'Share screen / tab'}</button>
       <select aria-label="Screen quality" value={hint} disabled={busy} onChange={e => {
         const value = e.target.value;
         setHint(value);
@@ -266,23 +235,16 @@ export function HangoutWorkspace({
         />
       </Suspense>
     )}
-    <div className={presenter ? 'squad rail' : 'squad'}>
-      {peers.map(p => {
-        const self = p.peerId === me;
-        const link = links.get(p.peerId)?.hangout;
-        const video = self ? face : link?.remote.face && link.stream('face');
-        const speaking = Boolean(speakingByPeer[p.peerId]);
-        const handRaised = Boolean(raisedHands[p.peerId]);
-        return <article key={p.peerId} data-testid="face-tile" className={speaking ? 'speaking-active' : undefined}>
-          {video ? <Playback stream={video}/> : <b>{p.nickname.slice(0,2).toUpperCase()}</b>}
-          <footer>{p.nickname} · {(self ? muted : link?.remote.muted ?? true) ? 'Muted' : 'Mic on'}
-            {speaking && <> · <span className="badge badge-success">Speaking</span></>}
-            {handRaised && <> · <span className="badge badge-warning" data-testid="hangout-hand-badge">Hand raised</span></>}
-            {!self && <> · <RouteBadge route={routes[p.peerId]}/></>}</footer>
-        </article>;
-      })}
+    <aside className="chat-drawer">
+    <div className="segments">
+      <button onClick={() => document.querySelector('[aria-label="Squad message"]')?.scrollIntoView()}>Chat</button>
+      <button onClick={() => {
+        if (!document.querySelector('.watch-queue-drawer')) document.querySelector<HTMLButtonElement>('[data-testid=watch-queue-toggle]')?.click();
+        requestAnimationFrame(() => document.querySelector('.watch-queue-drawer')?.scrollIntoView({block:'center'}));
+      }}>Up Next</button>
+      <button onClick={() => document.querySelector('.watch-source-bar, .watch-header')?.scrollIntoView({block:'center'})}>Source</button>
     </div>
-    <div className="action-row">{reactions.map(r =>
+    <div className="action-row reactions">{reactions.map(r =>
       <button key={r} disabled={!connected} onClick={() => send('hangout-reaction', r)}>{r}</button>)}</div>
     <div className="floaters">{Object.entries(floating).map(([key, r]) =>
       <span key={key} data-testid="floating">{r}</span>)}</div>
@@ -296,6 +258,6 @@ export function HangoutWorkspace({
       <input aria-label="Squad message" placeholder="Message the squad" maxLength={500}
         value={draft} onChange={e => setDraft(e.target.value)}/>
       <button className="btn btn-primary" disabled={!connected || !draft.trim()}>Send</button>
-    </form>
+    </form></aside>
   </section>;
 }

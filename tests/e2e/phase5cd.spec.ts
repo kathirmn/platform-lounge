@@ -149,7 +149,7 @@ test.describe('Phase 5C-5D relay fallback and budget guard', () => {
 
   test('health reports the build and only a non-secret relay flag', async ({ request }) => {
     const body = await (await request.get('/api/health')).json();
-    expect(body).toMatchObject({ ok: true, phase: '8B' });
+    expect(body).toMatchObject({ ok: true, phase: '9' });
     expect(typeof body.turnConfigured).toBe('boolean');
     expect(Object.keys(body).sort()).toEqual(['buildId', 'ok', 'phase', 'turnConfigured', 'turnProvider']);
   });

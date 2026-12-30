@@ -171,17 +171,23 @@ export function WatchTogetherStage({
     }
   }, []);
 
+  const currentVolume = useRef(effectiveVideoVolume);
   // Apply volume & auto-ducking to HTML5 <video>, remote tab audio, and YouTube iframe.
   useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.volume = effectiveVideoVolume;
-    }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.volume = effectiveVideoVolume;
-    }
-    if (syncState?.sourceType === 'youtube') {
-      sendYouTubeCommand('setVolume', [Math.round(effectiveVideoVolume * 100)]);
-    }
+    const start = performance.now();
+    const from = currentVolume.current;
+    let frame = 0;
+    const adjust = (now: number) => {
+      const progress = Math.min(1, Math.max(0, (now - start) / 220));
+      const volume = from + (effectiveVideoVolume - from) * progress;
+      currentVolume.current = volume;
+      if (videoRef.current) videoRef.current.volume = volume;
+      if (remoteAudioRef.current) remoteAudioRef.current.volume = volume;
+      if (syncState?.sourceType === 'youtube') sendYouTubeCommand('setVolume', [Math.round(volume * 100)]);
+      if (progress < 1) frame = requestAnimationFrame(adjust);
+    };
+    adjust(start);
+    return () => cancelAnimationFrame(frame);
   }, [effectiveVideoVolume, sendYouTubeCommand, syncState?.sourceType]);
 
   // Attach remote local-stream MediaStream if another peer is streaming a local file.
@@ -769,7 +775,7 @@ export function WatchTogetherStage({
               className={`badge ${syncStatus === 'synced' ? 'badge-success' : 'badge-warning'}`}
               data-testid="watch-sync-badge"
             >
-              {syncLabel}
+              <span key={syncStatus}>{syncLabel} • {(videoRef.current?.playbackRate ?? syncState.playbackRate).toFixed(2)}×</span>
             </span>
           )}
           {duckActive && autoDuck && (
@@ -876,7 +882,7 @@ export function WatchTogetherStage({
       <div className="watch-viewport">
         {!syncState && (
           <div className="watch-empty">
-            <p style={{ marginBottom: '0.35rem', fontWeight: 600 }}>Rave-style P2P Watch Together</p>
+            <p style={{ marginBottom: '0.35rem', fontWeight: 600 }}>Watch Together</p>
             <p className="muted-text" style={{ color: '#cbd5e1', margin: 0 }}>
               Paste a YouTube link (decoded natively on each device), load a direct video URL, or
               pick a local video file. All sync beacons stay strictly P2P over WebRTC.
@@ -999,6 +1005,12 @@ export function WatchTogetherStage({
       </div>
 
       <div className="watch-theater-dock">
+        <button className="btn btn-secondary btn-compact" onClick={e => {
+          const video = videoRef.current;
+          const target = video ?? e.currentTarget.closest('.watch-stage');
+          if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+          else void target?.requestFullscreen?.().catch(() => undefined);
+        }}>Fullscreen</button>
         <div className="watch-controls-bar">
           <div className="action-row" style={{ margin: 0 }}>
             <button

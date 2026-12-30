@@ -1,3 +1,4 @@
+import { ModeIcon } from '../profile/Profile';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   SquadStore,
@@ -128,7 +129,7 @@ export function VideoCallWorkspace({
   const [audioOnly, setAudioOnly] = useState(false);
   const [pinnedPeerId, setPinnedPeerId] = useState<string | null>(null);
   const [hiddenPeers, setHiddenPeers] = useState<Record<string, boolean>>({});
-  const [pipCorner, setPipCorner] = useState<PipCorner>('bottom-right');
+  const [pipCorner, setPipCorner] = useState<PipCorner>(() => window.innerWidth < 768 ? 'top-right' : 'bottom-right');
   const [pipMinimized, setPipMinimized] = useState(false);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const dragPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -326,6 +327,15 @@ export function VideoCallWorkspace({
       stageWidth: stageRect.width,
       stageHeight: stageRect.height,
     });
+    const pip = e.currentTarget;
+    const from = pip.getBoundingClientRect();
+    requestAnimationFrame(() => {
+      const to = pip.getBoundingClientRect();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        pip.animate([{transform: `translate(${from.left-to.left}px,${from.top-to.top}px) scale(.96)`},
+          {transform:'none'}], {duration:320, easing:'cubic-bezier(.22,1,.36,1)'});
+      }
+    });
     setPipCorner(nextCorner);
     dragPosRef.current = null;
     setDragPos(null);
@@ -380,7 +390,8 @@ export function VideoCallWorkspace({
         data-testid="call-glass-header"
       >
         <div className="action-row">
-          <span className="badge badge-primary">Video Call · {roomCode}</span>
+          <button className="call-glass-btn" aria-label="Copy code" onClick={() => void navigator.clipboard?.writeText(roomCode).catch(() => undefined)}>⧉</button>
+          <span className="badge badge-primary">{window.innerWidth < 768 ? peers.find(p => p.peerId !== me)?.nickname ?? roomCode : roomCode}</span>
           <span className="call-duration-pill" data-testid="call-duration">
             {formatCallDuration(elapsedMs)}
           </span>
@@ -643,14 +654,15 @@ export function VideoCallWorkspace({
         onBlurCapture={() => setFocusInsideControls(false)}
         data-testid="call-glass-controls"
       >
+        <small className="ptt-key">Space · PTT</small>
         <button
           type="button"
           className={`call-glass-btn${!effectiveMuted ? ' active' : ''}`}
           onClick={onToggleMic}
           data-testid="call-mic-button"
-        >
+        ><ModeIcon path="M9 5a3 3 0 016 0v6a3 3 0 01-6 0z M5 10a7 7 0 0014 0M12 17v5"/><span>
           {effectiveMuted ? 'Unmute' : 'Mute'}
-        </button>
+        </span></button>
 
         <button
           type="button"
@@ -658,9 +670,9 @@ export function VideoCallWorkspace({
           disabled={faceCameraBusy || audioOnly}
           onClick={onToggleCamera}
           data-testid="call-camera-button"
-        >
+        ><ModeIcon path="M2 6h13v12H2z M15 10l6-3v10l-6-3"/><span>
           {faceCameraActive ? 'Camera off' : 'Camera on'}
-        </button>
+        </span></button>
 
         <button
           type="button"
@@ -668,10 +680,14 @@ export function VideoCallWorkspace({
           disabled={!canFlipCamera || !faceCameraActive}
           onClick={onFlipCamera}
           data-testid="call-flip-camera-button"
-        >
+        ><ModeIcon path="M3 10a9 9 0 0116-4l2 3m0-6v6h-6M21 14A9 9 0 015 18l-2-3m0 6v-6h6"/><span>
           Flip
-        </button>
+        </span></button>
 
+        <button className="call-glass-btn night" type="button" aria-label="Low light" aria-pressed={videoFilter === 'low-light'}
+          onClick={() => setVideoFilter(videoFilter === 'low-light' ? 'none' : 'low-light')}>
+          <ModeIcon path="M20 14A9 9 0 0110 3a9 9 0 1010 11Z"/>
+        </button>
         {faceCameraActive && videoInputDevices.length > 0 && (
           <select
             className="call-glass-select"
@@ -744,9 +760,9 @@ export function VideoCallWorkspace({
           className="call-glass-btn call-end-btn"
           onClick={onLeaveRoom}
           data-testid="call-end-button"
-        >
+        ><ModeIcon path="M2 14q10-10 20 0l-3 4-4-3 1-2q-4-2-8 0l1 2-4 3z"/><span>
           End call
-        </button>
+        </span></button>
       </div>
     </section>
   );

@@ -543,14 +543,16 @@ export function OwnerCompanionPanel({
           )}
 
           {pairingUrl && qrSvg && (
-            <div className="qr-card" data-testid="companion-qr-card">
+            <div className="qr-card" role="dialog" aria-label="Pair phone camera" data-testid="companion-qr-card">
+              <h2>Pair phone camera</h2>
+              <p>Scan with your phone’s camera • Peer-to-peer only</p>
               <div
                 className="qr-svg"
                 dangerouslySetInnerHTML={{ __html: qrSvg }}
                 aria-label="Phone pairing QR code"
                 data-testid="companion-qr-svg"
               />
-              <div className="qr-meta">
+              <div className="qr-meta"><p className="waiting-dot">Waiting for phone…</p><button className="btn btn-secondary" onClick={() => setPairingUrl(null)}>Close</button>
                 <p className="muted-text" data-testid="qr-expiry-countdown">
                   Single-use link expires in <strong>{formatCountdown(secondsLeft)}</strong>
                 </p>

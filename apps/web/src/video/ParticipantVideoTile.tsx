@@ -175,11 +175,12 @@ export function ParticipantVideoTile({
       data-mirrored={mirrored ? 'true' : 'false'}
       data-hidden-locally={isHiddenLocally ? 'true' : 'false'}
       data-pinned={isPinned ? 'true' : 'false'}
+      onPointerDown={e => { if (e.pointerType === "touch") setShowControls(true); }}
       onMouseEnter={() => setShowControls(true)}
       onMouseLeave={() => setShowControls(false)}
       onFocus={() => setShowControls(true)}
     >
-      <div className="participant-tile-media">
+      <div className="participant-tile-media" data-testid="face-tile">
         {showVideo ? (
           <>
             <video
@@ -323,7 +324,7 @@ export function ParticipantVideoTile({
           {speaking && <span className="badge badge-success">Speaking</span>}
           {handRaised && (
             <span className="badge badge-warning" data-testid="tile-hand-badge">
-              Hand raised
+              <span data-testid="hangout-hand-badge">Hand raised</span>
             </span>
           )}
           {!isSelf && route && <RouteBadge route={route} />}

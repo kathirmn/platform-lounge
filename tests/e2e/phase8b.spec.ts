@@ -132,11 +132,11 @@ async function generateSyntheticWebmBuffer(page: Page): Promise<Buffer> {
 }
 
 test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Watch Together', () => {
-  test('health endpoint returns Phase 8B metadata', async ({ request }) => {
+  test('health endpoint returns Phase 9 metadata', async ({ request }) => {
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '8B', buildId: 'phase8b-20261230-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9', buildId: 'phase9-20261230-01' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 

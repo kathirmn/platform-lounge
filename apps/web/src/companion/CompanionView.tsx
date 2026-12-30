@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PhoneCameraController,
-  captureStillFromCamera,
+  captureStillFromCamera, renderApprovedDerivative, FULL_CROP,
   sanitizeAndNormalizeImage,
   type CameraTrackLike,
 } from '@platform-lounge/camera';
@@ -85,6 +85,9 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     mode: 'camera',
   });
   const [lastCommandSummary, setLastCommandSummary] = useState<string | null>(null);
+  const [batch, setBatch] = useState<Array<{bytes: Uint8Array; mimeType: 'image/jpeg' | 'image/png'}>>([]);
+  const [capturing, setCapturing] = useState(false);
+  const [boost, setBoost] = useState(false);
   const [draftStatus, setDraftStatus] = useState<string | null>(null);
   const [transferReady, setTransferReady] = useState(false);
   const [sketchPage, setSketchPage] = useState<{ meta: SharedPageMeta; objectUrl: string } | null>(
@@ -123,6 +126,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       transferSessionRef.current.destroy();
       transferSessionRef.current = null;
     }
+    setBatch([]);
     setTransferReady(false);
 
     for (const url of sketchUrlsRef.current.values()) {
@@ -310,6 +314,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       }
       if (res.status === 'delivered') {
         setDraftStatus('Private draft sent to your laptop for review.');
+        return true;
       } else {
         setDraftStatus(`Draft transfer failed (${res.reason ?? 'interrupted'}).`);
       }
@@ -833,7 +838,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       <div className="room-header">
         <div>
           <p className="eyebrow">
-            {mode === 'sketch' ? 'Phone Sketch Pad' : 'Paired phone camera'} · Room{' '}
+            Paired • StudyLounge · Room{' '}
             {redeemed?.roomCode}
           </p>
           <h1 className="hero-title">
@@ -871,6 +876,17 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
         }}
       />
 
+      <div className="segments phone-modes">
+        <button aria-pressed={mode === 'camera'} onClick={() => {if (mode === 'sketch') void handleExitSketchMode();}}>Camera</button>
+            <button aria-pressed={mode === 'sketch'} disabled={paused || settings.live || mode === 'sketch'} onClick={async () => {
+              const controller = controllerRef.current;
+              if (!controller) return;
+              const state = await controller.setMode('sketch');
+              await pcRef.current?.suspendVideoForwarding();
+              publishState(state);
+              setMode('sketch');
+            }}>Sketch Pad</button>
+      </div>
       {mode === 'sketch' ? (
         <>
           <div className="sketch-mode-banner" data-testid="companion-sketch-badge">
@@ -955,18 +971,57 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               : 'Classmates see nothing until you approve.'}
           </p>
 
-          <div className="viewfinder-box">
+          <div className={capturing ? 'viewfinder-box blink' : 'viewfinder-box'}>
             <video
               ref={videoRef}
               autoPlay
               playsInline
               muted
               className={`viewfinder-video ${paused ? 'viewfinder-paused' : ''}`}
-              style={{ transform: `rotate(${settings.rotation}deg)` }}
+              style={{ filter: boost ? "grayscale(1) contrast(1.5)" : undefined, transform: `rotate(${settings.rotation}deg)` }}
               data-testid="companion-local-video"
             />
           </div>
 
+          <div className="phone-tools">
+
+            {['Torch','Zoom'].map(label => <button key={label} disabled={paused} onClick={async () => {
+              const controller = controllerRef.current;
+              if (!controller) return;
+              const result = await controller.handleCommand(JSON.stringify({v:1,type:'command',pairGen:redeemed?.pairGen,
+                reqId:'local_'+Date.now(), ...(label === 'Torch' ? {action:'setTorch',enabled:!settings.torch} :
+                  {action:'setZoom',value:(settings.zoom ?? 1) > 1 ? 1 : 2})}));
+              if (result.status !== 'applied') setDraftStatus(label + ' is unavailable on this camera.');
+              publishState(controller.getStateMessage());
+            }}>{label}{label === 'Zoom' ? ' '+(settings.zoom ?? 1)+'×' : settings.torch ? ' on' : ''}</button>)}
+            <button aria-pressed={boost} onClick={() => setBoost(v => !v)}>Ink Boost {boost ? 'on' : 'off'}</button>
+          </div>
+          <div className="phone-tools">
+            <span key={batch.length} className="batch-count">{batch.length} pages</span>
+            <button className="shutter" aria-label="Capture page" disabled={paused || capturing || batch.length >= 5}
+              onClick={async () => {
+                const track = videoTrackRef.current;
+                if (!videoRef.current || !track) return;
+                setCapturing(true);
+                try {
+                  const still = await captureStillFromCamera({track:track as unknown as CameraTrackLike,videoElement:videoRef.current});
+                  const page = await renderApprovedDerivative(still.bytes,still.mimeType,{crop:FULL_CROP,inkBoost:boost});
+                  if (track === videoTrackRef.current) setBatch(prev => [...prev, page]);
+                } catch { setDraftStatus('Could not capture page. Try again.'); }
+                finally { setCapturing(false); }
+              }}/>
+            <button disabled={!batch.length || capturing || !transferReady} onClick={async () => {
+              setCapturing(true);
+              try {
+                for (const page of batch) {
+                  if (!await sendPrivateDraftToOwner({...page,pageId:'shutter_'+Date.now(),label:'phone capture'})) break;
+                  setBatch(prev => prev.slice(1));
+                }
+              } catch { setDraftStatus('Transfer interrupted. Retry remaining pages.'); }
+              finally { setCapturing(false); }
+            }}>Publish ({batch.length})</button>
+            {batch.length > 0 && <button disabled={capturing} onClick={() => setBatch(prev => prev.slice(0,-1))}>Undo last</button>}
+          </div>
           {lastCommandSummary && (
             <p className="muted-text" data-testid="companion-last-command">
               Last command: {lastCommandSummary}

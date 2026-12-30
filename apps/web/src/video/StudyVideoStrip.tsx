@@ -4,6 +4,7 @@ import type { Route } from '@platform-lounge/rtc';
 import { ParticipantVideoTile } from './ParticipantVideoTile';
 
 export interface StudyVideoStripProps {
+  readonly hangout?: boolean;
   readonly activePeerId: string;
   readonly peers: readonly PeerInfo[];
   readonly localFaceStream: MediaStream | null;
@@ -32,6 +33,7 @@ export interface StudyVideoStripProps {
 }
 
 export function StudyVideoStrip({
+  hangout = false,
   activePeerId,
   peers,
   localFaceStream,
@@ -58,10 +60,8 @@ export function StudyVideoStrip({
   onPeerVolumeChange,
   onPeerLocalMuteToggle,
 }: StudyVideoStripProps) {
-  const anyCameraActive =
-    faceCameraActive || Object.values(remoteFaceActive).some((active) => Boolean(active));
   const [stripPref, setStripPref] = useState<boolean | null>(null);
-  const stripVisible = stripPref ?? anyCameraActive;
+  const stripVisible = stripPref ?? (hangout || faceCameraActive || Object.values(remoteFaceActive).some(Boolean));
   const [pinnedPeerId, setPinnedPeerId] = useState<string | null>(null);
   const [hiddenPeers, setHiddenPeers] = useState<Record<string, boolean>>({});
 
@@ -78,7 +78,7 @@ export function StudyVideoStrip({
   return (
     <section
       className="study-video-strip"
-      aria-label="Study room face videos"
+      aria-label="Participant videos"
       data-testid="study-video-strip"
     >
       <div className="study-video-strip-bar">
@@ -96,7 +96,7 @@ export function StudyVideoStrip({
             type="button"
             className="btn btn-secondary btn-compact"
             aria-expanded={stripVisible}
-            onClick={() => setStripPref((prev) => !(prev ?? anyCameraActive))}
+            onClick={() => setStripPref(!stripVisible)}
             data-testid="toggle-study-video-strip"
           >
             {stripVisible ? 'Hide videos' : 'Show videos'}
