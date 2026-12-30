@@ -547,6 +547,17 @@ export class SignalingClient {
     return true;
   }
 
+  /** Closes the socket without leaving, so a reload can take the same seat again. */
+  public disconnect(): void {
+    this.intentionalClose = true;
+    this.clearReconnectTimer();
+    try {
+      this.socket?.close(1000, 'Page closed');
+    } catch {
+      // Ignore close errors.
+    }
+  }
+
   public leave(): void {
     this.intentionalClose = true;
     this.clearReconnectTimer();

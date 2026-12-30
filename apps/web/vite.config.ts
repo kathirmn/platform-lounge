@@ -1,8 +1,32 @@
-import { defineConfig } from 'vite';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+function precacheAssets(): Plugin {
+  return {
+    name: 'precache-assets',
+    apply: 'build',
+    closeBundle() {
+      const dist = resolve(__dirname, 'dist');
+      const assets = readdirSync(resolve(dist, 'assets'))
+        .sort()
+        .map((name) => `/assets/${name}`);
+      const build = createHash('sha256').update(assets.join()).digest('hex').slice(0, 12);
+      const sw = resolve(dist, 'sw.js');
+      writeFileSync(
+        sw,
+        readFileSync(sw, 'utf8')
+          .replace('__BUILD__', build)
+          .replace('/* __ASSETS__ */', assets.map((a) => JSON.stringify(a)).join(', '))
+      );
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), precacheAssets()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

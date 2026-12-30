@@ -274,16 +274,19 @@ export function WatchTogetherStage({
     };
   }, [remoteLocalAudioStream]);
 
-  // Clean up local Object URL (and local file stream if active) on unmount.
+  // Clean up local Object URL (and local file stream if active) on unmount only.
+  // The parent passes a new callback on each render, so it is read through a ref.
+  const stopLocalStreamRef = useRef(onStopLocalVideoStream);
+  stopLocalStreamRef.current = onStopLocalVideoStream;
   useEffect(() => {
     return () => {
       if (localFileUrlRef.current) {
         URL.revokeObjectURL(localFileUrlRef.current);
         localFileUrlRef.current = null;
-        onStopLocalVideoStream?.();
+        stopLocalStreamRef.current?.();
       }
     };
-  }, [onStopLocalVideoStream]);
+  }, []);
 
   const broadcastWatch = useCallback(
     (msg: WatchDataMessage) => {
@@ -854,6 +857,7 @@ export function WatchTogetherStage({
             </div>
           ) : syncState.sourceType === 'youtube' ? (
             <iframe
+              referrerPolicy="strict-origin-when-cross-origin"
               ref={youtubeIframeRef}
               className="watch-media"
               title={syncState.title}

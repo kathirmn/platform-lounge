@@ -41,8 +41,8 @@ const CONTENT_WIDTH = A4_WIDTH - MARGIN * 2;
 export function sanitizePdfText(raw: string): string {
   const cleaned = raw
     .replace(/https?:\/\/\S+/gi, '[link removed]')
-    .replace(/\/(?:room|pair)\/[A-Z0-9]{4,12}(?:#\S+)?/gi, '[room link removed]')
-    .replace(/#[A-Za-z0-9_-]{12,}/g, '[secret removed]')
+    .replace(/\/(?:room|pair)\/[A-Z0-9]{4,16}(?:#\S+)?/gi, '[room link removed]')
+    .replace(/#[A-Za-z0-9_-]{8,}/g, '[secret removed]')
     .replace(/[\r\t]+/g, ' ')
     .replace(/[^\x20-\x7E\n]/g, ' ')
     .trim();

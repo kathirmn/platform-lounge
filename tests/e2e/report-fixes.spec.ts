@@ -1,0 +1,120 @@
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { makeTestPngBuffer, uploadAndSharePage } from './helpers/phase9b';
+
+const open = async (browser: Browser, width = 1280, height = 800) => {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    permissions: ['camera', 'microphone'],
+  });
+  return context.newPage();
+};
+
+async function hostAndGuest(browser: Browser, start: string) {
+  const host = await open(browser);
+  const guest = await open(browser);
+  await host.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => sessionStorage.setItem('copied', text) },
+    });
+  });
+  await host.goto('/');
+  await host.getByTestId(start).click();
+  await expect(host.getByTestId('connection-status')).toHaveText('Connected');
+  await host.getByTestId('live-copy-invite').click();
+  const invite = await host.evaluate(() => sessionStorage.getItem('copied'));
+  await guest.goto(invite!);
+  await guest.getByTestId('guest-nickname-input').fill('Guest');
+  await guest.getByTestId('join-room-button').click();
+  await expect(guest.getByTestId('connection-status')).toHaveText('Connected');
+  return { host, guest };
+}
+
+test('reload keeps the seat and unpublished drafts for host and guest', async ({ browser }) => {
+  const { host, guest } = await hostAndGuest(browser, 'start-room-button');
+  const code = (await host.getByTestId('live-room-code').innerText()).trim();
+  for (const page of [host, guest]) {
+    await uploadAndSharePage(page, { keepInTray: true, buffer: makeTestPngBuffer() });
+    await expect(page.getByTestId('draft-tray-close')).toBeVisible();
+    page.once('dialog', (dialog) => void dialog.accept());
+    const dump = () =>
+      page.evaluate(
+        () =>
+          new Promise<string>((done) => {
+            const open = indexedDB.open('platform-lounge-drafts', 1);
+            open.onsuccess = () => {
+              const all = open.result.transaction('drafts').objectStore('drafts').getAll();
+              all.onsuccess = () =>
+                done(JSON.stringify(all.result.map((r) => [r.drafts.incoming.length, r.drafts.tray.length])));
+            };
+          })
+      );
+    // The write is asynchronous; a person cannot reload within the same few milliseconds.
+    await expect.poll(dump).toBe('[[0,1]]');
+    await page.reload();
+    await expect(page.getByTestId('connection-status')).toHaveText('Connected');
+    await expect(page.getByTestId('live-room-code')).toHaveText(code);
+    await expect(page.getByTestId('draft-tray-close')).toBeVisible();
+    await page.getByTestId('draft-tray-close').click();
+  }
+  await expect(host.getByTestId('live-room-code')).toHaveText(code);
+});
+
+test('a local video file plays for the host and reaches the guest', async ({ browser }) => {
+  const { host, guest } = await hostAndGuest(browser, 'start-hangout-button');
+  const clip = await host.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 180;
+    const paint = canvas.getContext('2d')!;
+    let frame = 0;
+    const timer = setInterval(() => {
+      paint.fillStyle = frame++ % 2 ? '#06c' : '#fc0';
+      paint.fillRect(0, 0, 320, 180);
+    }, 50);
+    const recorder = new MediaRecorder(canvas.captureStream(20), { mimeType: 'video/webm' });
+    const parts: Blob[] = [];
+    recorder.ondataavailable = (event) => parts.push(event.data);
+    recorder.start();
+    await new Promise((resolve) => setTimeout(resolve, 8000));
+    await new Promise((resolve) => {
+      recorder.onstop = resolve;
+      recorder.stop();
+    });
+    clearInterval(timer);
+    return Array.from(new Uint8Array(await new Blob(parts).arrayBuffer()));
+  });
+  await expect(host.getByTestId('watch-together-stage')).toBeVisible();
+  const sourceTab = host.getByTestId('hangout-tab-source');
+  if (!(await sourceTab.isVisible())) await host.getByTestId('toggle-hangout-drawer').click();
+  await sourceTab.click();
+  await host
+    .getByTestId('watch-local-file-input')
+    .setInputFiles({ name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from(clip) });
+  const playing = (page: Page) =>
+    page.getByTestId('watch-html5-video').evaluate((v: HTMLVideoElement) => v.videoWidth);
+  await expect.poll(() => playing(host)).toBeGreaterThan(0);
+  const play = host.getByTestId('watch-play-pause-button');
+  if ((await play.innerText()) === 'Play') await play.click();
+  // The guest receives the file as a peer stream, shown in the shared-screen player.
+  const received = () =>
+    guest
+      .locator('[data-testid="watch-together-stage"] video')
+      .evaluateAll((all) => Math.max(0, ...(all as HTMLVideoElement[]).map((v) => v.videoWidth)));
+  await expect.poll(received, { timeout: 20_000 }).toBeGreaterThan(0);
+});
+
+test('the app shell and security headers survive offline', async ({ browser }) => {
+  const page = await open(browser);
+  const errors: string[] = [];
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  const response = await page.goto('/');
+  expect(response!.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
+  expect(response!.headers()['x-frame-options']).toBe('DENY');
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+  expect(errors).toEqual([]);
+  await page.context().setOffline(true);
+  await page.reload();
+  await expect(page.getByTestId('start-room-button')).toBeVisible();
+  await expect(page.getByTestId('vault-section')).toBeVisible();
+});

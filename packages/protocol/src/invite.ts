@@ -47,6 +47,10 @@ const FORBIDDEN_QUERY_SECRET_KEYS = new Set([
   'credential',
   's',
   't',
+  'ticket',
+  'pairingsecret',
+  'knocktoken',
+  'sessiontoken',
 ]);
 
 /**

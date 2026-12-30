@@ -37,6 +37,26 @@ function apiError(code: string, status: number): Response {
   return apiJson({ error: code }, status);
 }
 
+// Keep in step with apps/web/public/_headers.
+const CONTENT_SECURITY_POLICY =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: https:; connect-src 'self' blob: data:; frame-src blob: https://www.youtube-nocookie.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const PERMISSIONS_POLICY = 'camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()';
+
+// Best effort, per isolate and never persisted: slows room-code guessing on the preview route.
+const PREVIEW_LIMIT = 60;
+const previewHits = new Map<string, { count: number; resetAt: number }>();
+
+function previewAllowed(client: string, now: number): boolean {
+  if (previewHits.size > 1000) previewHits.clear();
+  const entry = previewHits.get(client);
+  if (!entry || now >= entry.resetAt) {
+    previewHits.set(client, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= PREVIEW_LIMIT;
+}
+
 function withPrivacyHeaders(response: Response): Response {
   if (response.status === 101) {
     return response;
@@ -44,6 +64,9 @@ function withPrivacyHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set('Referrer-Policy', 'no-referrer');
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  headers.set('X-Frame-Options', 'DENY');
+  headers.set('Permissions-Policy', PERMISSIONS_POLICY);
 
   return new Response(response.body, {
     status: response.status,
@@ -76,25 +99,22 @@ export default {
       }
 
       // Reject any attempt to pass invite/pairing/knock secrets or tickets via URL query params.
-      if (
-        hasQuerySecret(url) ||
-        url.searchParams.has('ticket') ||
-        url.searchParams.has('pairingSecret') ||
-        url.searchParams.has('knockToken') ||
-        url.searchParams.has('sessionToken')
-      ) {
+      if (hasQuerySecret(url)) {
         return apiError('secret_in_query_forbidden', 400);
       }
 
       if (url.pathname === '/api/rooms' && request.method === 'POST') {
         let nickname: unknown;
         let mode: unknown;
-        try {
-          const parsed = (await request.json()) as { nickname?: unknown; mode?: unknown };
-          mode = parsed?.mode;
-          nickname = parsed?.nickname;
-        } catch {
-          nickname = undefined;
+        const raw = await request.text();
+        if (raw.trim()) {
+          try {
+            const parsed = JSON.parse(raw) as { nickname?: unknown; mode?: unknown } | null;
+            mode = parsed?.mode;
+            nickname = parsed?.nickname;
+          } catch {
+            return apiError('invalid_json', 400);
+          }
         }
 
         // Retry room code generation up to 3 times on rare collision.
@@ -115,6 +135,12 @@ export default {
 
       const preview = /^[/]api[/]rooms[/]([A-Za-z0-9]{4,16})[/]mode$/.exec(url.pathname);
       if (preview && request.method === 'GET') {
+        if (!isValidRoomCode(preview[1]!.toUpperCase())) {
+          return apiError('invalid_room_code', 400);
+        }
+        if (!previewAllowed(request.headers.get('cf-connecting-ip') ?? 'local', Date.now())) {
+          return apiError('rate_limited', 429);
+        }
         const stub = env.ROOMS.get(env.ROOMS.idFromName(preview[1]!.toUpperCase()));
         return withPrivacyHeaders(await stub.fetch('https://room.internal/internal/mode'));
       }

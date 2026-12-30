@@ -16,8 +16,8 @@ export function sanitizeVaultText(
   let out = raw
     .replace(/https?:\/\/\S+/gi, '[link removed]')
     .replace(/turns?:\S+/gi, '[relay removed]')
-    .replace(/\/(?:room|pair)\/[A-Z0-9]{4,12}(?:#\S+)?/gi, '[room link removed]')
-    .replace(/#[A-Za-z0-9_-]{12,}/g, '[secret removed]');
+    .replace(/\/(?:room|pair)\/[A-Z0-9]{4,16}(?:#\S+)?/gi, '[room link removed]')
+    .replace(/#[A-Za-z0-9_-]{8,}/g, '[secret removed]');
 
   for (const token of forbiddenTokens) {
     const trimmed = token.trim();

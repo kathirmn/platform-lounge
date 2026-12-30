@@ -6,10 +6,13 @@
 // 3. Network-first for HTML navigations (fallback to cached `/` shell when offline).
 // 4. Versioned cache key cleans up old caches on activate.
 
-const CACHE_NAME = 'platform-lounge-shell-v7b-1';
+const CACHE_NAME = 'platform-lounge-shell-__BUILD__';
+// The build fills this with every hashed bundle, so lazy views also open offline.
+const BUILD_ASSETS = [/* __ASSETS__ */];
 const PRECACHE_URLS = [
+  ...BUILD_ASSETS,
   '/',
-  '/index.html',
+  '/theme.js',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -66,13 +69,13 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (!isInviteRoute && response.ok && response.type === 'basic') {
             const copy = response.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+            void caches.open(CACHE_NAME).then((cache) => cache.put('/', copy));
           }
           return response;
         })
         .catch(async () => {
-          const cached =
-            (await caches.match('/index.html')) || (await caches.match('/'));
+          // '/' only: a redirected '/index.html' response cannot answer a navigation.
+          const cached = await caches.match('/');
           return cached || Response.error();
         })
     );
@@ -87,6 +90,7 @@ self.addEventListener('fetch', (event) => {
   const isStaticAsset =
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||
+    url.pathname === '/theme.js' ||
     url.pathname === '/manifest.webmanifest';
 
   if (!isStaticAsset) {
@@ -94,7 +98,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(url.pathname).then(async (cached) => {
+    caches.match(url.pathname, { ignoreVary: true }).then(async (cached) => {
       if (cached && url.pathname.startsWith('/assets/')) {
         return cached;
       }

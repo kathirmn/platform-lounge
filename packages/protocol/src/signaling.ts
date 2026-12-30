@@ -444,7 +444,10 @@ export function sanitizeNickname(input: unknown, fallback = 'Student'): string {
   if (typeof input !== 'string') {
     return fallback;
   }
-  const cleaned = input.replace(/\s+/g, ' ').trim().slice(0, MAX_NICKNAME_LENGTH);
+  const cleaned = input
+    .replace(/\s+/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, MAX_NICKNAME_LENGTH);
   return cleaned.length > 0 ? cleaned : fallback;
 }
 

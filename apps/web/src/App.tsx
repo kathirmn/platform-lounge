@@ -1,5 +1,4 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import type { InkTool } from '@platform-lounge/ink';
 import {
   isValidRoomCode,
@@ -18,6 +17,16 @@ import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { EMPTY_DRAFTS, dropUnreviewedPhoneDrafts, type DraftState } from './deck/draftTray';
 import { copyTextWithFallback } from './lib/clipboard';
 import { detectInAppBrowser } from './lib/inAppBrowser';
+import {
+  clearSession,
+  draftKey,
+  loadDrafts,
+  loadSession,
+  purgeExpiredDrafts,
+  saveDrafts,
+  saveSession,
+  type StoredSession,
+} from './lib/resume';
 import { ModeIcon, Profile } from './profile/Profile';
 import { identity } from './profile/settings';
 import { useInstallPrompt } from './pwa/useInstallPrompt';
@@ -36,6 +45,7 @@ import {
   createRoom,
   exchangeInvite,
   knockRoom,
+  requestReconnectTicket,
   pollKnockStatus,
   type ConnectionState,
 } from './signaling/client';
@@ -60,6 +70,17 @@ interface AppProps {
 }
 
 type CopyStatus = 'idle' | 'copied' | 'denied';
+
+function forgetSession(session: { roomCode: string; peerId: string }): void {
+  clearSession();
+  saveDrafts(draftKey(session), 0, EMPTY_DRAFTS);
+}
+
+/** A stored session applies only to its own room URL without an invite fragment. */
+function findResumable(): StoredSession | null {
+  const match = /^\/room\/([A-Za-z0-9]{4,16})\/?$/.exec(window.location.pathname);
+  return match && !window.location.hash ? loadSession(match[1]!.toUpperCase()) : null;
+}
 
 interface ActiveRoomSession {
   readonly roomCode: string;
@@ -142,6 +163,7 @@ function friendlyApiError(err: unknown): string {
 }
 
 export function App({ userAgentOverride }: AppProps) {
+  const [resumable, setResumable] = useState<StoredSession | null>(findResumable);
   const [locationState, setLocationState] = useState(getRouteLocation);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle');
@@ -516,6 +538,15 @@ export function App({ userAgentOverride }: AppProps) {
       setAutoplayBlockedPeers({});
       dispatchUi({ type: 'reset' });
 
+      saveSession({
+        roomCode: params.roomCode,
+        peerId: params.peerId,
+        role: params.role,
+        nickname: params.nickname,
+        sessionToken: params.sessionToken,
+        inviteUrl: params.inviteUrl,
+        expiresAt: params.expiresAt,
+      });
       setActiveSession({
         roomCode: params.roomCode,
         peerId: params.peerId,
@@ -549,6 +580,7 @@ export function App({ userAgentOverride }: AppProps) {
             setPeers(nextPeers);
           },
           onKicked: () => {
+            forgetSession(params);
             releaseSession();
             closeCompanionLink();
             setDrafts(EMPTY_DRAFTS);
@@ -782,6 +814,7 @@ export function App({ userAgentOverride }: AppProps) {
     setCodeCopyStatus('idle');
     setAutoplayBlockedPeers({});
     closeCompanionLink();
+    if (activeSession) forgetSession(activeSession);
     setDrafts(EMPTY_DRAFTS);
     clientRef.current?.leave();
     clientRef.current = null;
@@ -794,7 +827,7 @@ export function App({ userAgentOverride }: AppProps) {
     setConnectionState('disconnected');
     dispatchUi({ type: 'reset' });
     navigateTo('/');
-  }, [closeCompanionLink, navigateTo, releaseSession, studyScreen]);
+  }, [activeSession, closeCompanionLink, navigateTo, releaseSession, studyScreen]);
 
   const handleCopyRoomCode = useCallback(async () => {
     if (!activeSession) return;
@@ -933,12 +966,64 @@ export function App({ userAgentOverride }: AppProps) {
     };
   }, [pendingGuestKnock, startSignalingSession, syncLocation]);
 
+  // A reload or closed tab drops the socket but keeps the session, so it can resume.
   useEffect(() => {
     if (!activeSession) return;
-    const leave = () => flushSync(handleLeaveRoom);
-    window.addEventListener('pagehide', leave);
-    return () => window.removeEventListener('pagehide', leave);
-  }, [activeSession, handleLeaveRoom]);
+    const hide = () => {
+      closeCompanionLink();
+      clientRef.current?.disconnect();
+    };
+    const show = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
+    return () => {
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', show);
+    };
+  }, [activeSession, closeCompanionLink]);
+
+  useEffect(() => {
+    if (activeSession) saveDrafts(draftKey(activeSession), activeSession.expiresAt, drafts);
+  }, [activeSession, drafts]);
+
+  const hasUnpublished = drafts.tray.length > 0 || drafts.incoming.length > 0;
+  useEffect(() => {
+    if (!activeSession || !hasUnpublished) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [activeSession, hasUnpublished]);
+
+  // Return to the room after a reload: same tab, same seat, no invite needed.
+  useEffect(() => {
+    purgeExpiredDrafts();
+    if (!resumable) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [ticket, saved] = await Promise.all([
+          requestReconnectTicket(resumable.roomCode, resumable.sessionToken),
+          loadDrafts(draftKey(resumable)),
+        ]);
+        if (cancelled) return;
+        if (saved) setDrafts(saved);
+        setMode(ticket.mode ?? 'study');
+        startSignalingSession({ ...resumable, wsTicket: ticket.wsTicket });
+      } catch {
+        if (!cancelled) forgetSession(resumable);
+      } finally {
+        if (!cancelled) setResumable(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [resumable, startSignalingSession]);
 
   const handleCopyPilotReport = useCallback(async () => {
     const peersInfo = rtc.diagnosticPeers();
@@ -1038,6 +1123,14 @@ export function App({ userAgentOverride }: AppProps) {
           />
         </Suspense>
       </div>
+    );
+  }
+
+  if (!activeSession && resumable) {
+    return (
+      <section className="card" style={{ margin: 'auto' }} role="status" data-testid="resuming-room">
+        <p className="muted-text">Rejoining room {resumable.roomCode}…</p>
+      </section>
     );
   }
 
