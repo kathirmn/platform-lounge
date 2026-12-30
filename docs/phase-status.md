@@ -687,3 +687,14 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Live — Served bundle matched the local build. `phase9.spec.ts` (direct-only) failed 3 of 3: two on the media continuity check, one waiting for the Offline Vault canvas (cause unknown).
 - Open defect found while diagnosing — A remote participant's camera switches off for about 2 seconds roughly every 8 seconds. Logged from the `hangout-state` channel both live and on a local server. The sender's quality ladder (`FaceLadder` in `packages/rtc/src/hangout.ts`) drops to 0, which removes the video element on the other side. These layout changes did not touch that file. Why the ladder sees pressure is not yet known. This explains the continuity failures.
 - Still open — The intermittent Phase 7A screen-share failure. On desktop the zoom buttons now scroll inside the drawing tool column.
+
+### Phase 9B follow-up • Combined E2E report fixes
+
+- Status — PENDING owner visual sign-off, physical-device checks and a real TURN test (report item P1-10).
+- Source — "Platform Lounge bd29504" combined E2E report (P0–P2 items).
+- Fixed — Reload resumes the room and unpublished drafts, with an unload warning (P0-1); local video file playback (P0-2); covered controls at 1440×900, 768×1024, 390×844 and 844×390 (P0-3, P1-7); offline shell (P1-1); YouTube referrer policy (P1-2); CSP, frame and permissions headers (P1-3); case-insensitive query-secret check (P1-4); contrast (P1-5); shortcuts dialog focus (P1-6); tile overlays, phone strip and call grid (P1-8); companion auth close (P1-9); sanitiser bounds, nickname control characters, malformed JSON, preview rate limit, dev dependency upgrades, README, CI and dark disabled buttons (P2).
+- Decisions taken without the owner — The report's assumed defaults: session token and host invite link kept in per-tab `sessionStorage`; drafts kept in IndexedDB until leave, kick or expiry; room preview stays unauthenticated with a best-effort, unpersisted per-isolate limit.
+- Behaviour change — Closing a tab no longer sends `leave`, so a room with nobody in it now stays until it expires.
+- Commands and exit codes — `lint`, `build`, `typecheck` → `0`; `test` → `0` (211/211); Wrangler dry run → `0`; `npx playwright test --workers=1` → `0` (38/38); `npm audit` → 0 vulnerabilities.
+- Not verified — The YouTube embed against youtube-nocookie.com, the companion-auth close path in a test, and 3–4 participant tile layouts.
+- Still open — Remote camera blinking off (see previous entry) and the intermittent Phase 7A screen-share failure.

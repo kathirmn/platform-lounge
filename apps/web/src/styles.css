@@ -3091,13 +3091,18 @@ body.room-viewport-locked #root {
 /* Tile actions stay off the picture until the tile is hovered, tapped or focused. */
 .participant-tile .participant-tile-overlay {
   opacity: 0;
-  pointer-events: none;
 }
 
 .participant-tile:hover .participant-tile-overlay,
 .participant-tile .participant-tile-overlay:is(.overlay-visible, :focus-within) {
   opacity: 1;
-  pointer-events: auto;
+}
+
+/* On touch screens a hidden button must not be tappable; the first tap reveals it. */
+@media (hover: none) {
+  .participant-tile .participant-tile-overlay:not(.overlay-visible, :focus-within) {
+    pointer-events: none;
+  }
 }
 
 /* All four faces fit a phone without sideways scrolling. */
