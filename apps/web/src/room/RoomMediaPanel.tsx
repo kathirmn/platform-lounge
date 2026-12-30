@@ -49,6 +49,10 @@ interface RemoteAudioElementProps {
   readonly peerId: string;
   readonly nickname: string;
   readonly stream: MediaStream;
+  readonly controlledVolume?: number;
+  readonly controlledLocalMuted?: boolean;
+  readonly onVolumeChange?: (volume: number) => void;
+  readonly onLocalMuteToggle?: () => void;
   readonly report: (peerId: string, blocked: boolean) => void;
 }
 
@@ -56,11 +60,18 @@ function RemoteAudioElement({
   peerId,
   nickname,
   stream,
+  controlledVolume,
+  controlledLocalMuted,
+  onVolumeChange,
+  onLocalMuteToggle,
   report,
 }: RemoteAudioElementProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [volume, setVolume] = useState(1);
-  const [localMuted, setLocalMuted] = useState(false);
+  const [internalVolume, setInternalVolume] = useState(1);
+  const [internalLocalMuted, setInternalLocalMuted] = useState(false);
+
+  const volume = controlledVolume ?? internalVolume;
+  const localMuted = controlledLocalMuted ?? internalLocalMuted;
 
   useEffect(() => {
     const el = audioRef.current;
@@ -87,6 +98,20 @@ function RemoteAudioElement({
     el.muted = localMuted;
   }, [volume, localMuted]);
 
+  const handleVolumeChange = (next: number) => {
+    setInternalVolume(next);
+    onVolumeChange?.(next);
+    if (next > 0 && localMuted) {
+      setInternalLocalMuted(false);
+      onLocalMuteToggle?.();
+    }
+  };
+
+  const handleLocalMuteToggle = () => {
+    setInternalLocalMuted((prev) => !prev);
+    onLocalMuteToggle?.();
+  };
+
   return (
     <div className="peer-audio-control" data-testid={`peer-audio-control-${peerId}`}>
       <audio
@@ -104,11 +129,7 @@ function RemoteAudioElement({
         step={5}
         value={localMuted ? 0 : Math.round(volume * 100)}
         aria-label={`Volume for ${nickname}`}
-        onChange={(e) => {
-          const next = Number(e.target.value) / 100;
-          setVolume(next);
-          if (next > 0 && localMuted) setLocalMuted(false);
-        }}
+        onChange={(e) => handleVolumeChange(Number(e.target.value) / 100)}
         data-testid="peer-volume-slider"
       />
       <span className="muted-text" style={{ minWidth: '2.6rem', fontSize: '0.8rem' }}>
@@ -118,7 +139,7 @@ function RemoteAudioElement({
         type="button"
         className="btn btn-secondary btn-compact"
         aria-pressed={localMuted}
-        onClick={() => setLocalMuted((prev) => !prev)}
+        onClick={handleLocalMuteToggle}
         data-testid="peer-local-mute"
       >
         {localMuted ? 'Unmute local' : 'Mute local'}
@@ -140,6 +161,10 @@ interface RoomMediaPanelProps {
   readonly audioInputDevices?: readonly { readonly deviceId: string; readonly label: string }[];
   readonly selectedMicId?: string;
   readonly onSelectAudioInput?: (deviceId: string) => void;
+  readonly peerVolumes?: Readonly<Record<string, number>>;
+  readonly peerLocalMuted?: Readonly<Record<string, boolean>>;
+  readonly onPeerVolumeChange?: (peerId: string, volume: number) => void;
+  readonly onPeerLocalMuteToggle?: (peerId: string) => void;
   readonly hasOpenDataChannel: boolean;
   readonly remoteStreams: Record<string, MediaStream>;
   readonly onToggleMic: () => void;
@@ -201,6 +226,10 @@ export function RoomMediaPanel({
   audioInputDevices = [],
   selectedMicId = '',
   onSelectAudioInput,
+  peerVolumes,
+  peerLocalMuted,
+  onPeerVolumeChange,
+  onPeerLocalMuteToggle,
   hasOpenDataChannel,
   remoteStreams,
   onToggleMic,
@@ -504,6 +533,10 @@ export function RoomMediaPanel({
               peerId={peerId}
               nickname={peerName}
               stream={stream}
+              controlledVolume={peerVolumes?.[peerId]}
+              controlledLocalMuted={peerLocalMuted?.[peerId]}
+              onVolumeChange={onPeerVolumeChange ? (v) => onPeerVolumeChange(peerId, v) : undefined}
+              onLocalMuteToggle={onPeerLocalMuteToggle ? () => onPeerLocalMuteToggle(peerId) : undefined}
               report={reportPlayback}
             />
           );

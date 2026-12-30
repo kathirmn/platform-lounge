@@ -102,7 +102,7 @@ interface RelayPolicyMessage {
   readonly policy: 'auto' | 'direct-only';
 }
 
-export type RoomMode = 'study' | 'hangout';
+export type RoomMode = 'study' | 'hangout' | 'call';
 
 export type ClientSignalingMessage =
   | { v: 1; type: 'room-mode-set'; roomCode: string; mode: RoomMode }
@@ -560,7 +560,7 @@ export function parseClientSignalingMessage(raw: unknown): ClientMessageParseRes
       };
 
     case 'room-mode-set':
-      if (parsed.mode !== 'study' && parsed.mode !== 'hangout') {
+      if (parsed.mode !== 'study' && parsed.mode !== 'hangout' && parsed.mode !== 'call') {
         return { ok: false, code: 'invalid_field', message: 'Unknown room mode.' };
       }
       return { ok: true, message: { v: 1, type: 'room-mode-set', roomCode, mode: parsed.mode } };

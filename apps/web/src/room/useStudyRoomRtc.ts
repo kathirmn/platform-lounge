@@ -133,6 +133,7 @@ export interface RemoteLiveDesk {
 }
 
 export interface UseStudyRoomRtcOptions {
+  readonly roomMode?: import('@platform-lounge/protocol').RoomMode;
   readonly companionRoute: Route | null;
   readonly roomCode: string | null;
   readonly activePeerId: string | null;
@@ -197,6 +198,7 @@ async function decodeImageDimensions(blob: Blob): Promise<{ width: number; heigh
 }
 
 export function useStudyRoomRtc({
+  roomMode = 'study',
   roomCode,
   companionRoute,
   activePeerId,
@@ -206,6 +208,9 @@ export function useStudyRoomRtc({
   signalingConnectionState,
   clientRef,
 }: UseStudyRoomRtcOptions) {
+  const roomModeRef = useRef(roomMode);
+  roomModeRef.current = roomMode;
+
   // Always join muted with camera off; never call getUserMedia on room entry.
   const [isMuted, setIsMuted] = useState(true);
   const [micGranted, setMicGranted] = useState(false);
@@ -217,6 +222,23 @@ export function useStudyRoomRtc({
     readonly { readonly deviceId: string; readonly label: string }[]
   >([]);
   const [selectedMicId, setSelectedMicId] = useState('');
+
+  // Unified opt-in face camera state across Study, Hangout, and Video Call modes.
+  const localFaceTrackRef = useRef<MediaStreamTrack | null>(null);
+  const [localFaceStream, setLocalFaceStream] = useState<MediaStream | null>(null);
+  const [faceCameraActive, setFaceCameraActive] = useState(false);
+  const [faceCameraBusy, setFaceCameraBusy] = useState(false);
+  const [faceCameraError, setFaceCameraError] = useState<string | null>(null);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const facingModeRef = useRef<'user' | 'environment'>('user');
+  const [selfMirrored, setSelfMirrored] = useState(true);
+  const [videoInputDevices, setVideoInputDevices] = useState<
+    readonly { readonly deviceId: string; readonly label: string }[]
+  >([]);
+  const [selectedCameraId, setSelectedCameraId] = useState('');
+  const [remoteFaceStreams, setRemoteFaceStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteFaceActive, setRemoteFaceActive] = useState<Record<string, boolean>>({});
+  const [remoteMicMuted, setRemoteMicMuted] = useState<Record<string, boolean>>({});
 
   const [studyTimer, setStudyTimer] = useState<StudyTimerState>(() => createIdleTimerState());
   const studyTimerRef = useRef<StudyTimerState>(studyTimer);
@@ -1049,8 +1071,33 @@ export function useStudyRoomRtc({
       connectionsRef.current.set(remotePeerId, pc);
       setPeerStates((prev) => ({ ...prev, [remotePeerId]: pc.getState() }));
 
+      pc.hangout.setQualityProfile(roomModeRef.current === 'call' ? 'call' : 'standard');
+      pc.hangout.onChange = () => {
+        const faceStream = pc.hangout.stream('face');
+        setRemoteFaceStreams((prev) => {
+          if (faceStream) {
+            return prev[remotePeerId] === faceStream ? prev : { ...prev, [remotePeerId]: faceStream };
+          }
+          return prev[remotePeerId] ? without(prev, remotePeerId) : prev;
+        });
+        setRemoteFaceActive((prev) =>
+          prev[remotePeerId] === pc.hangout.remote.face
+            ? prev
+            : { ...prev, [remotePeerId]: pc.hangout.remote.face }
+        );
+        setRemoteMicMuted((prev) =>
+          prev[remotePeerId] === pc.hangout.remote.muted
+            ? prev
+            : { ...prev, [remotePeerId]: pc.hangout.remote.muted }
+        );
+      };
+
       if (localAudioTrackRef.current) {
         void pc.setLocalAudioTrack(localAudioTrackRef.current);
+      }
+      if (roomModeRef.current !== 'study' || localFaceTrackRef.current) {
+        pc.enableHangout();
+        pc.hangout.setFace(localFaceTrackRef.current, isMutedRef.current && !pushToTalkRef.current);
       }
 
       return pc;
@@ -1073,6 +1120,9 @@ export function useStudyRoomRtc({
       linkStatesRef.current.delete(peerId);
       updateRemoteLives(without(remoteLivesRef.current, peerId));
       setLiveStreams((prev) => without(prev, peerId));
+      setRemoteFaceStreams((prev) => without(prev, peerId));
+      setRemoteFaceActive((prev) => without(prev, peerId));
+      setRemoteMicMuted((prev) => without(prev, peerId));
       setRoutes((prev) => without(prev, peerId));
       setRelayNotices((prev) => without(prev, peerId));
       setPeerStates((prev) => without(prev, peerId));
@@ -1085,6 +1135,11 @@ export function useStudyRoomRtc({
   const releaseSession = useCallback(() => {
     activePeerIdRef.current = null;
     stopLiveDeskRef.current();
+    if (localFaceTrackRef.current) {
+      localFaceTrackRef.current.onended = null;
+      localFaceTrackRef.current.stop();
+      localFaceTrackRef.current = null;
+    }
     for (const peerId of [...connectionsRef.current.keys()]) closePeer(peerId);
     releaseMedia(localAudioTrackRef.current, imagesRef.current);
     localAudioTrackRef.current = null;
@@ -1103,6 +1158,14 @@ export function useStudyRoomRtc({
 
   useEffect(() => () => releaseSession(), [releaseSession]);
 
+  // Update video quality profile across all peer links whenever roomMode switches.
+  useEffect(() => {
+    const profile = roomMode === 'call' ? 'call' : 'standard';
+    for (const pc of connectionsRef.current.values()) {
+      pc.hangout.setQualityProfile(profile);
+    }
+  }, [roomMode]);
+
   // Reconcile only the affected edges of the four-student mesh.
   useEffect(() => {
     if (!activePeerId) {
@@ -1116,6 +1179,18 @@ export function useStudyRoomRtc({
       setLocalAudioStream(null);
       setAudioInputDevices([]);
       setSelectedMicId('');
+      setLocalFaceStream(null);
+      setFaceCameraActive(false);
+      setFaceCameraBusy(false);
+      setFaceCameraError(null);
+      facingModeRef.current = 'user';
+      setFacingMode('user');
+      setSelfMirrored(true);
+      setVideoInputDevices([]);
+      setSelectedCameraId('');
+      setRemoteFaceStreams({});
+      setRemoteFaceActive({});
+      setRemoteMicMuted({});
       const idleTimer = createIdleTimerState();
       studyTimerRef.current = idleTimer;
       setStudyTimer(idleTimer);
@@ -1401,6 +1476,199 @@ export function useStudyRoomRtc({
     } catch {
       setMicError('Could not switch microphone input. Keeping the previous microphone.');
     }
+  }, []);
+
+  const syncFaceToPeers = useCallback((track: MediaStreamTrack | null) => {
+    const effectiveMuted = isMutedRef.current && !pushToTalkRef.current;
+    for (const pc of connectionsRef.current.values()) {
+      pc.enableHangout();
+      pc.hangout.setQualityProfile(roomModeRef.current === 'call' ? 'call' : 'standard');
+      pc.hangout.setFace(track, effectiveMuted);
+    }
+  }, []);
+
+  const refreshVideoInputsPostConsent = useCallback(async () => {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices
+        .filter((d) => d.kind === 'videoinput' && d.deviceId)
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label?.trim() || `Camera ${idx + 1}`,
+        }));
+      setVideoInputDevices(cams);
+    } catch {
+      // Ignore enumerateDevices failure on restricted browsers.
+    }
+  }, []);
+
+  const stopFaceCamera = useCallback(() => {
+    const existing = localFaceTrackRef.current;
+    if (existing) {
+      existing.onended = null;
+      existing.stop();
+      localFaceTrackRef.current = null;
+    }
+    setLocalFaceStream(null);
+    setFaceCameraActive(false);
+    setFaceCameraError(null);
+    syncFaceToPeers(null);
+  }, [syncFaceToPeers]);
+
+  const applyNewFaceTrack = useCallback(
+    (track: MediaStreamTrack, nextFacing: 'user' | 'environment') => {
+      const prev = localFaceTrackRef.current;
+      localFaceTrackRef.current = track;
+      facingModeRef.current = nextFacing;
+      setFacingMode(nextFacing);
+      setSelfMirrored(nextFacing === 'user');
+      setSelectedCameraId(track.getSettings?.().deviceId ?? '');
+      setLocalFaceStream(new MediaStream([track]));
+      setFaceCameraActive(true);
+      track.onended = () => {
+        if (localFaceTrackRef.current === track) {
+          stopFaceCamera();
+        }
+      };
+      syncFaceToPeers(track);
+      if (prev && prev !== track) {
+        prev.onended = null;
+        prev.stop();
+      }
+    },
+    [stopFaceCamera, syncFaceToPeers]
+  );
+
+  const toggleFaceCamera = useCallback(async () => {
+    setFaceCameraError(null);
+    if (localFaceTrackRef.current) {
+      stopFaceCamera();
+      return;
+    }
+    const requestingPeer = activePeerIdRef.current;
+    if (!window.isSecureContext) {
+      setFaceCameraError('Camera access requires an HTTPS connection.');
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      setFaceCameraError('Camera capture is unavailable in this browser.');
+      return;
+    }
+    setFaceCameraBusy(true);
+    try {
+      const isCall = roomModeRef.current === 'call';
+      const targetFacing = facingModeRef.current;
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: targetFacing },
+            width: { ideal: isCall ? 1280 : 640 },
+            height: { ideal: isCall ? 720 : 360 },
+            frameRate: { ideal: isCall ? 24 : 15, max: 30 },
+          },
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      const track = stream.getVideoTracks()[0] ?? null;
+      if (!track || !requestingPeer || activePeerIdRef.current !== requestingPeer) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      applyNewFaceTrack(track, targetFacing);
+      // Post-consent ONLY: enumerate available cameras after explicit user camera grant.
+      void refreshVideoInputsPostConsent();
+    } catch {
+      setFaceCameraError(
+        'Camera access was blocked or unavailable. Check browser permissions and try again.'
+      );
+    } finally {
+      setFaceCameraBusy(false);
+    }
+  }, [applyNewFaceTrack, refreshVideoInputsPostConsent, stopFaceCamera]);
+
+  const flipCamera = useCallback(async () => {
+    if (!localFaceTrackRef.current || !navigator.mediaDevices?.getUserMedia) return;
+    setFaceCameraError(null);
+    setFaceCameraBusy(true);
+    const nextFacing: 'user' | 'environment' =
+      facingModeRef.current === 'user' ? 'environment' : 'user';
+    try {
+      const isCall = roomModeRef.current === 'call';
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: nextFacing },
+            width: { ideal: isCall ? 1280 : 640 },
+            height: { ideal: isCall ? 720 : 360 },
+            frameRate: { ideal: isCall ? 24 : 15, max: 30 },
+          },
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: nextFacing },
+          audio: false,
+        });
+      }
+      const track = stream.getVideoTracks()[0] ?? null;
+      if (!track) return;
+      applyNewFaceTrack(track, nextFacing);
+      void refreshVideoInputsPostConsent();
+    } catch {
+      setFaceCameraError('Could not switch camera facing mode on this device.');
+    } finally {
+      setFaceCameraBusy(false);
+    }
+  }, [applyNewFaceTrack, refreshVideoInputsPostConsent]);
+
+  const selectVideoInput = useCallback(
+    async (deviceId: string) => {
+      if (!localFaceTrackRef.current || !deviceId || !navigator.mediaDevices?.getUserMedia) return;
+      setFaceCameraError(null);
+      setFaceCameraBusy(true);
+      try {
+        const isCall = roomModeRef.current === 'call';
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              deviceId: { exact: deviceId },
+              width: { ideal: isCall ? 1280 : 640 },
+              height: { ideal: isCall ? 720 : 360 },
+              frameRate: { ideal: isCall ? 24 : 15, max: 30 },
+            },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { ideal: deviceId } },
+            audio: false,
+          });
+        }
+        const track = stream.getVideoTracks()[0] ?? null;
+        if (!track) return;
+        const reportedFacing = track.getSettings?.().facingMode;
+        const resolvedFacing: 'user' | 'environment' =
+          reportedFacing === 'environment' ? 'environment' : 'user';
+        applyNewFaceTrack(track, resolvedFacing);
+      } catch {
+        setFaceCameraError('Could not switch camera input. Keeping the previous camera.');
+      } finally {
+        setFaceCameraBusy(false);
+      }
+    },
+    [applyNewFaceTrack]
+  );
+
+  const toggleSelfMirror = useCallback(() => {
+    setSelfMirrored((prev) => !prev);
   }, []);
 
   const broadcastStudyControl = useCallback((payload: object) => {
@@ -1856,6 +2124,18 @@ export function useStudyRoomRtc({
     pushToTalkActive,
     audioInputDevices,
     selectedMicId,
+    localFaceStream,
+    faceCameraActive,
+    faceCameraBusy,
+    faceCameraError,
+    facingMode,
+    selfMirrored,
+    videoInputDevices,
+    selectedCameraId,
+    canFlipCamera: videoInputDevices.length > 1 || facingMode === 'environment' || faceCameraActive,
+    remoteFaceStreams,
+    remoteFaceActive,
+    remoteMicMuted,
     studyTimer,
     raisedHands,
     isHandRaised: activePeerId ? Boolean(raisedHands[activePeerId]) : false,
@@ -1896,6 +2176,11 @@ export function useStudyRoomRtc({
     toggleMic,
     setPushToTalk,
     selectAudioInput,
+    toggleFaceCamera,
+    stopFaceCamera,
+    flipCamera,
+    toggleSelfMirror,
+    selectVideoInput,
     selectTimerPreset,
     startStudyTimer,
     pauseStudyTimer,

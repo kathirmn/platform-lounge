@@ -9,6 +9,7 @@ import {
   type PeerInfo,
   type PeerRole,
   type ReconnectSessionResponse,
+  type RoomMode,
   type ServerSignalingMessage,
   type SignalingErrorCode,
   type TurnFallbackReason,
@@ -35,7 +36,7 @@ export interface SignalingCallbacks {
   }): void;
   onPresence(
     peers: readonly PeerInfo[],
-    mode: 'study' | 'hangout',
+    mode: RoomMode,
     presenter: string | null,
     locked: boolean
   ): void;
@@ -77,7 +78,7 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   return data as T;
 }
 
-export async function createRoom(nickname: string, mode: 'study' | 'hangout' = 'study'): Promise<CreateRoomResponse> {
+export async function createRoom(nickname: string, mode: RoomMode = 'study'): Promise<CreateRoomResponse> {
   const response = await fetch('/api/rooms', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -225,7 +226,7 @@ export class SignalingClient {
         case 'presence':
           this.callbacks.onPresence(
             msg.peers,
-            msg.mode === 'hangout' ? 'hangout' : 'study',
+            msg.mode === 'hangout' || msg.mode === 'call' ? msg.mode : 'study',
             msg.presenter ?? null,
             Boolean(msg.locked)
           );
@@ -353,7 +354,7 @@ export class SignalingClient {
     }
   }
 
-  public setRoomState(change: { type: 'room-mode-set'; mode: 'study' | 'hangout' } |
+  public setRoomState(change: { type: 'room-mode-set'; mode: RoomMode } |
     { type: 'stage-set'; active: boolean }): boolean {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
     this.socket.send(JSON.stringify({ v: 1, roomCode: this.roomCode, ...change }));

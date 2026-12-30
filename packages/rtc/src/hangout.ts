@@ -1,11 +1,16 @@
 import type { SocialKind } from '@platform-lounge/protocol';
 import type { LinkSample } from './lanTurbo.js';
 
+export type FaceQualityProfile = 'standard' | 'call';
+
 export class FaceLadder {
   private since?: number;
   private last?: number;
   private bad = 0;
-  update(s: LinkSample, now: number) {
+
+  constructor(private readonly profile: FaceQualityProfile = 'standard') {}
+
+  update(s: LinkSample, now: number): number {
     const pressure = (s.loss ?? 0) > 0.03 || s.limitation === 'cpu' || s.freeze ||
       s.limitation === 'bandwidth' || (s.route === 'relayed' && (s.rttMs ?? 0) > 180);
     this.bad = pressure ? this.bad + 1 : 0;
@@ -14,6 +19,14 @@ export class FaceLadder {
     if (!healthy || now - (this.last ?? now) > 3500) this.since = undefined;
     this.last = now;
     if (healthy) this.since ??= now;
+
+    if (this.profile === 'call') {
+      if (this.bad >= 3) return 0;
+      if (this.bad === 2) return 180;
+      if (pressure) return 360;
+      return this.since !== undefined && now - this.since >= 15000 ? 1080 : 720;
+    }
+
     if (this.bad >= 2) return 0;
     if (pressure) return 180;
     return this.since !== undefined && now - this.since >= 15000 ? 720 : 360;
@@ -26,7 +39,7 @@ export type MediaState = { muted: boolean; face: boolean };
 
 // The mesh shares a single camera. Only raise capture cost when all paths qualify.
 const consumers = new WeakMap<MediaStreamTrack, Set<HangoutLink>>();
-const boosted = new WeakSet<MediaStreamTrack>();
+const boosted = new WeakMap<MediaStreamTrack, number>();
 
 export function watchScreen(stream: MediaStream, release: () => void) {
   const video = stream.getVideoTracks()[0]!;
@@ -42,13 +55,18 @@ export class HangoutLink {
   private tuneSource(track: MediaStreamTrack) {
     const links = consumers.get(track);
     if (!links?.size || track.readyState === 'ended') return;
-    const upgrade = [...links].every(link => link.height === 720);
-    if (boosted.has(track) === upgrade) return;
-    if (upgrade) boosted.add(track);
-    else boosted.delete(track);
+    const targetHeight = Math.min(...[...links].map((link) => Math.max(360, link.height)));
+    if (boosted.get(track) === targetHeight) return;
+    boosted.set(track, targetHeight);
+    if (typeof track.applyConstraints !== 'function') return;
+    const width = targetHeight >= 1080 ? 1920 : targetHeight >= 720 ? 1280 : 640;
+    const fps = targetHeight >= 1080 ? 30 : targetHeight >= 720 ? 24 : 15;
+    const currentFacing = track.getSettings?.().facingMode;
     void track.applyConstraints({
-      facingMode: 'user', width: { ideal: upgrade ? 1280 : 640 },
-      height: { ideal: upgrade ? 720 : 360 }, frameRate: { ideal: upgrade ? 24 : 15, max: 24 },
+      ...(currentFacing ? { facingMode: currentFacing } : {}),
+      width: { ideal: width },
+      height: { ideal: targetHeight },
+      frameRate: { ideal: fps, max: 30 },
     }).then(() => links.forEach(link => link.applyFace())).catch(() => undefined);
   }
 
@@ -56,7 +74,8 @@ export class HangoutLink {
   private channels?: Channels;
   private face: MediaStreamTrack | null = null;
   private display: MediaStream | null = null;
-  private ladder = new FaceLadder();
+  private profile: FaceQualityProfile = 'standard';
+  private ladder = new FaceLadder('standard');
   private height = 360;
   private muted = true;
   private streams = new Map<Slot, MediaStream>();
@@ -65,6 +84,17 @@ export class HangoutLink {
   remote: MediaState = { muted: true, face: false };
 
   constructor(private readonly pc: RTCPeerConnection) {}
+
+  setQualityProfile(profile: FaceQualityProfile) {
+    if (this.profile === profile) return;
+    this.profile = profile;
+    this.ladder = new FaceLadder(profile);
+    this.height = profile === 'call' ? 720 : 360;
+    if (this.face) {
+      this.tuneSource(this.face);
+      this.applyFace();
+    }
+  }
 
   // Reserved negotiated IDs avoid data-channel glare and never touch Study channels.
   enable(offerer: boolean, compact: (t: RTCRtpTransceiver) => void) {
@@ -148,8 +178,8 @@ export class HangoutLink {
         links.add(this);
         consumers.set(track, links);
       }
-      this.ladder = new FaceLadder();
-      this.height = 360;
+      this.ladder = new FaceLadder(this.profile);
+      this.height = this.profile === 'call' ? 720 : 360;
       if (track) this.tuneSource(track);
       this.applyFace();
     }
@@ -173,11 +203,15 @@ export class HangoutLink {
       const p = sender.getParameters();
       if (!p.encodings?.length) return;
       const h = this.height;
+      const maxBitrate =
+        h >= 1080 ? 2800000 : h >= 720 ? 1500000 : h >= 360 ? 420000 : 120000;
+      const maxFramerate = h >= 1080 ? 30 : h >= 720 ? 24 : h >= 360 ? 15 : 8;
       Object.assign(p.encodings[0]!, {
-        maxBitrate: h === 720 ? 1200000 : h === 360 ? 420000 : 120000,
-        maxFramerate: h === 720 ? 24 : h === 360 ? 15 : 8,
-        scaleResolutionDownBy: Math.max(1, (track.getSettings().height ?? 360) / h),
-        priority: 'low', networkPriority: 'low',
+        maxBitrate,
+        maxFramerate,
+        scaleResolutionDownBy: Math.max(1, (track.getSettings().height ?? h) / h),
+        priority: this.profile === 'call' ? 'medium' : 'low',
+        networkPriority: this.profile === 'call' ? 'medium' : 'low',
       });
       await sender.setParameters(p);
     }).catch(() => undefined);

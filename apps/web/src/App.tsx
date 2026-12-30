@@ -39,12 +39,16 @@ import {
 } from './signaling/client';
 import { useTheme, type ThemePreference } from './theme/useTheme';
 import { VaultSection } from './vault/VaultSection';
+import { StudyVideoStrip } from './video/StudyVideoStrip';
 
 const CompanionView = lazy(() =>
   import('./companion/CompanionView').then((m) => ({ default: m.CompanionView }))
 );
 const HangoutWorkspace = lazy(() =>
   import('./hangout/HangoutWorkspace').then((m) => ({ default: m.HangoutWorkspace }))
+);
+const VideoCallWorkspace = lazy(() =>
+  import('./call/VideoCallWorkspace').then((m) => ({ default: m.VideoCallWorkspace }))
 );
 
 interface AppProps {
@@ -171,6 +175,7 @@ export function App({ userAgentOverride }: AppProps) {
   >(null);
 
   const rtc = useStudyRoomRtc({
+    roomMode: mode,
     roomCode: activeSession?.roomCode ?? null,
     activePeerId: activeSession?.peerId ?? null,
     isHost: activeSession?.role === 'host',
@@ -189,11 +194,25 @@ export function App({ userAgentOverride }: AppProps) {
   const [kickedNotice, setKickedNotice] = useState<string | null>(null);
   const [sideRailOpen, setSideRailOpen] = useState(true);
   const [timerOpen, setTimerOpen] = useState(true);
+  const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>({});
+  const [peerLocalMuted, setPeerLocalMuted] = useState<Record<string, boolean>>({});
   const { canInstall, promptInstall, dismissInstall } = useInstallPrompt();
+
+  const handlePeerVolumeChange = useCallback((peerId: string, volume: number) => {
+    setPeerVolumes((prev) => ({ ...prev, [peerId]: volume }));
+    if (volume > 0) {
+      setPeerLocalMuted((prev) => (prev[peerId] ? { ...prev, [peerId]: false } : prev));
+    }
+  }, []);
+
+  const handlePeerLocalMuteToggle = useCallback((peerId: string) => {
+    setPeerLocalMuted((prev) => ({ ...prev, [peerId]: !prev[peerId] }));
+  }, []);
 
   const {
     handleTurnMessage,
     stopLiveDesk,
+    stopFaceCamera,
     releaseSession,
     deck: rtcDeck,
     viewedPageId: rtcViewedPageId,
@@ -205,6 +224,15 @@ export function App({ userAgentOverride }: AppProps) {
   } = rtc;
   const phoneLiveRef = useRef(false);
   phoneLiveRef.current = rtc.liveDesk?.source === 'phone';
+  const prevModeRef = useRef<RoomMode>(mode);
+  useEffect(() => {
+    if (prevModeRef.current !== mode) {
+      if (mode === 'study') {
+        stopFaceCamera();
+      }
+      prevModeRef.current = mode;
+    }
+  }, [mode, stopFaceCamera]);
 
   const speakingByPeer = useAudioActivity({
     enabled: Boolean(activeSession),
@@ -314,7 +342,7 @@ export function App({ userAgentOverride }: AppProps) {
     const abort = new AbortController();
     void fetch(`/api/rooms/${parsedInvite.roomCode}/mode`, { signal: abort.signal })
       .then(r => r.json()).then(({ mode }) => {
-        if (!abort.signal.aborted && (mode === 'study' || mode === 'hangout')) setPreviewMode(mode);
+        if (!abort.signal.aborted && (mode === 'study' || mode === 'hangout' || mode === 'call')) setPreviewMode(mode);
       }).catch(() => undefined);
     return () => abort.abort();
   }, [parsedInvite]);
@@ -374,7 +402,7 @@ export function App({ userAgentOverride }: AppProps) {
           },
           onPolicy: setPolicy,
           onPresence: (nextPeers, nextMode, stage, locked) => {
-            if (nextMode === 'hangout') stopLiveDesk();
+            if (nextMode !== 'study') stopLiveDesk();
             setMode(nextMode);
             setPresenter(stage);
             setRoomLocked(locked);
@@ -684,7 +712,7 @@ export function App({ userAgentOverride }: AppProps) {
         <div className="brand">
           <span className="brand-dot" aria-hidden="true" />
           <span className="brand-name">Platform Lounge</span>
-          <span className="phase-pill">Phase 7C</span>
+          <span className="phase-pill">Phase 8A</span>
         </div>
         <div className="theme-control">
           <label className="theme-label" htmlFor="theme-select">
@@ -759,7 +787,13 @@ export function App({ userAgentOverride }: AppProps) {
           >
             <div className="room-header">
               <div>
-                <p className="eyebrow">{mode === 'study' ? 'Live study room' : 'Live hangout lounge'}</p>
+                <p className="eyebrow">
+                  {mode === 'call'
+                    ? 'Live video call'
+                    : mode === 'hangout'
+                      ? 'Live hangout lounge'
+                      : 'Live study room'}
+                </p>
                 <h1 id="live-room-heading" className="hero-title">
                   Room{' '}
                   <span className="room-code" data-testid="live-room-code">
@@ -797,6 +831,19 @@ export function App({ userAgentOverride }: AppProps) {
                     onClick={() => clientRef.current?.setRoomState({
                       type: 'room-mode-set', mode: mode === 'study' ? 'hangout' : 'study',
                     })}>Switch to {mode === 'study' ? 'Hangout' : 'Study Mode'}</button>
+                  {mode !== 'call' && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-compact"
+                      disabled={connectionState !== 'connected'}
+                      onClick={() =>
+                        clientRef.current?.setRoomState({ type: 'room-mode-set', mode: 'call' })
+                      }
+                      data-testid="switch-to-call-button"
+                    >
+                      Switch to Video Call
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`btn btn-compact ${roomLocked ? 'btn-primary' : 'btn-secondary'}`}
@@ -809,7 +856,11 @@ export function App({ userAgentOverride }: AppProps) {
                 </>
               ) : null}
               <span data-testid="room-mode" className="badge badge-neutral">
-                {mode === 'study' ? 'Study Room' : 'Hangout Lounge'}
+                {mode === 'call'
+                  ? 'Video Call'
+                  : mode === 'hangout'
+                    ? 'Hangout Lounge'
+                    : 'Study Room'}
               </span>
               {activeSession.role === 'host' ? (
                 <label>Relay policy{' '}
@@ -885,6 +936,73 @@ export function App({ userAgentOverride }: AppProps) {
 
             <div className={`room-studio-layout ${sideRailOpen ? 'with-rail' : 'rail-collapsed'}`}>
               <div className="room-primary-stage">
+                {mode === 'call' && (
+                  <Suspense
+                    fallback={
+                      <section className="card">
+                        <p className="muted-text">Loading video call…</p>
+                      </section>
+                    }
+                  >
+                    <VideoCallWorkspace
+                      roomCode={activeSession.roomCode}
+                      isHost={activeSession.role === 'host'}
+                      roomLocked={roomLocked}
+                      hasInviteUrl={Boolean(activeSession.inviteUrl)}
+                      me={activeSession.peerId}
+                      peers={peers}
+                      links={rtc.links}
+                      states={rtc.peerStates}
+                      routes={rtc.routes}
+                      connected={connectionState === 'connected'}
+                      isMuted={rtc.isMuted}
+                      pushToTalkActive={rtc.pushToTalkActive}
+                      localFaceStream={rtc.localFaceStream}
+                      faceCameraActive={rtc.faceCameraActive}
+                      faceCameraBusy={rtc.faceCameraBusy}
+                      faceCameraError={rtc.faceCameraError}
+                      selfMirrored={rtc.selfMirrored}
+                      canFlipCamera={rtc.canFlipCamera}
+                      videoInputDevices={rtc.videoInputDevices}
+                      selectedCameraId={rtc.selectedCameraId}
+                      remoteFaceStreams={rtc.remoteFaceStreams}
+                      remoteFaceActive={rtc.remoteFaceActive}
+                      remoteMicMuted={rtc.remoteMicMuted}
+                      speakingByPeer={speakingByPeer}
+                      raisedHands={rtc.raisedHands}
+                      presenter={presenter}
+                      peerVolumes={peerVolumes}
+                      peerLocalMuted={peerLocalMuted}
+                      onToggleMic={() => {
+                        void rtc.toggleMic();
+                      }}
+                      onToggleCamera={() => {
+                        void rtc.toggleFaceCamera();
+                      }}
+                      onStopCamera={rtc.stopFaceCamera}
+                      onFlipCamera={() => {
+                        void rtc.flipCamera();
+                      }}
+                      onToggleMirror={rtc.toggleSelfMirror}
+                      onSelectCamera={(id) => {
+                        void rtc.selectVideoInput(id);
+                      }}
+                      onCopyInvite={() => {
+                        void handleCopyInvite();
+                      }}
+                      onSwitchMode={(nextMode) => {
+                        clientRef.current?.setRoomState({ type: 'room-mode-set', mode: nextMode });
+                      }}
+                      onToggleLock={() => {
+                        clientRef.current?.setRoomLock(!roomLocked);
+                      }}
+                      onClaimStage={claim}
+                      onPeerVolumeChange={handlePeerVolumeChange}
+                      onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
+                      onLeaveRoom={handleLeaveRoom}
+                    />
+                  </Suspense>
+                )}
                 {mode === 'hangout' && (
                   <Suspense
                     fallback={
@@ -909,7 +1027,42 @@ export function App({ userAgentOverride }: AppProps) {
                     />
                   </Suspense>
                 )}
-                <RoomMediaPanel voiceOnly={mode === 'hangout'}
+                {mode === 'study' && (
+                  <StudyVideoStrip
+                    activePeerId={activeSession.peerId}
+                    peers={peers}
+                    localFaceStream={rtc.localFaceStream}
+                    faceCameraActive={rtc.faceCameraActive}
+                    faceCameraBusy={rtc.faceCameraBusy}
+                    faceCameraError={rtc.faceCameraError}
+                    selfMirrored={rtc.selfMirrored}
+                    canFlipCamera={rtc.canFlipCamera}
+                    videoInputDevices={rtc.videoInputDevices}
+                    selectedCameraId={rtc.selectedCameraId}
+                    remoteFaceStreams={rtc.remoteFaceStreams}
+                    remoteFaceActive={rtc.remoteFaceActive}
+                    remoteMicMuted={rtc.remoteMicMuted}
+                    localMuted={rtc.isMuted && !rtc.pushToTalkActive}
+                    speakingByPeer={speakingByPeer}
+                    raisedHands={rtc.raisedHands}
+                    routes={rtc.routes}
+                    peerVolumes={peerVolumes}
+                    peerLocalMuted={peerLocalMuted}
+                    onToggleCamera={() => {
+                      void rtc.toggleFaceCamera();
+                    }}
+                    onFlipCamera={() => {
+                      void rtc.flipCamera();
+                    }}
+                    onToggleMirror={rtc.toggleSelfMirror}
+                    onSelectCamera={(id) => {
+                      void rtc.selectVideoInput(id);
+                    }}
+                    onPeerVolumeChange={handlePeerVolumeChange}
+                    onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
+                  />
+                )}
+                <RoomMediaPanel voiceOnly={mode !== 'study'}
                   activePeerId={activeSession.peerId}
                   isHost={activeSession.role === 'host'}
                   peers={peers}
@@ -923,6 +1076,10 @@ export function App({ userAgentOverride }: AppProps) {
                   onSelectAudioInput={(deviceId) => {
                     void rtc.selectAudioInput(deviceId);
                   }}
+                  peerVolumes={peerVolumes}
+                  peerLocalMuted={peerLocalMuted}
+                  onPeerVolumeChange={handlePeerVolumeChange}
+                  onPeerLocalMuteToggle={handlePeerLocalMuteToggle}
                   hasOpenDataChannel={rtc.hasOpenDataChannel}
                   remoteStreams={rtc.remoteStreams}
                   onToggleMic={() => {
@@ -1254,6 +1411,15 @@ export function App({ userAgentOverride }: AppProps) {
                 >
                   {busyAction === 'create' ? 'Starting room…' : 'Start study room'}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!!busyAction}
+                  onClick={() => void handleStartStudyRoom('call')}
+                  data-testid="start-call-button"
+                >
+                  Start video call
+                </button>
                 <button className="btn btn-secondary" disabled={!!busyAction}
                   onClick={() => void handleStartStudyRoom('hangout')} data-testid="start-hangout-button">
                   Start hangout lounge
@@ -1295,7 +1461,11 @@ export function App({ userAgentOverride }: AppProps) {
               <div>
                 <p className="eyebrow">Guest invite</p>
                 {previewMode && <span className="badge badge-neutral" data-testid="invite-mode">
-                  {previewMode === 'study' ? 'Study Room' : 'Hangout Lounge'}
+                  {previewMode === 'call'
+                    ? 'Video Call'
+                    : previewMode === 'hangout'
+                      ? 'Hangout Lounge'
+                      : 'Study Room'}
                 </span>}
                 <h1 id="invite-heading" className="hero-title">
                   Room{' '}

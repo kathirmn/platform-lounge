@@ -1,2 +1,2 @@
-export const BUILD_PHASE = '7C';
-export const BUILD_ID = 'phase7c-20261230-01';
+export const BUILD_PHASE = '8A';
+export const BUILD_ID = 'phase8a-20261230-01';

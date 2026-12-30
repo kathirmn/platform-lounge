@@ -37,7 +37,7 @@ import {
 } from './crypto.js';
 
 export interface RoomMeta {
-  readonly mode?: 'study' | 'hangout';
+  readonly mode?: 'study' | 'hangout' | 'call';
   readonly locked?: boolean;
   readonly roomCode: string;
   readonly inviteHash: string;
@@ -528,7 +528,12 @@ export class RoomDurableObject {
     const hostId = generatePeerId();
     const expiresAt = now + ROOM_TTL_MS;
 
-    if (body.mode !== undefined && body.mode !== 'study' && body.mode !== 'hangout') {
+    if (
+      body.mode !== undefined &&
+      body.mode !== 'study' &&
+      body.mode !== 'hangout' &&
+      body.mode !== 'call'
+    ) {
       return jsonResponse({ error: 'invalid_mode' }, 400);
     }
     const meta: RoomMeta = {
@@ -683,7 +688,7 @@ export class RoomDurableObject {
 
   private async handleCompanionPair(request: Request, now: number): Promise<Response> {
     const meta = await this.expireRoomIfNeeded(now);
-    if (meta?.mode === 'hangout') return jsonResponse({ error: 'study_only' }, 403);
+    if (meta?.mode && meta.mode !== 'study') return jsonResponse({ error: 'study_only' }, 403);
     if (!meta) {
       return jsonResponse({ error: 'room_not_found_or_expired' }, 404);
     }
@@ -752,7 +757,7 @@ export class RoomDurableObject {
 
   private async handleCompanionRedeem(request: Request, now: number): Promise<Response> {
     const meta = await this.expireRoomIfNeeded(now);
-    if (meta?.mode === 'hangout') return jsonResponse({ error: 'study_only' }, 403);
+    if (meta?.mode && meta.mode !== 'study') return jsonResponse({ error: 'study_only' }, 403);
     if (!meta) {
       return jsonResponse({ error: 'room_not_found_or_expired' }, 404);
     }
@@ -954,7 +959,7 @@ export class RoomDurableObject {
         return;
       }
 
-      if (record.role === 'companion' && meta.mode === 'hangout') {
+      if (record.role === 'companion' && meta.mode && meta.mode !== 'study') {
         sendError(ws, 'invalid_ticket', 'Phone pairing requires Study Mode.');
         return;
       }
@@ -1178,8 +1183,8 @@ export class RoomDurableObject {
         return;
       }
       case 'stage-set': {
-        if (attachment.role === 'companion' || meta.mode !== 'hangout') {
-          sendError(ws, 'invalid_field', 'Screen sharing requires Hangout.');
+        if (attachment.role === 'companion' || (meta.mode !== 'hangout' && meta.mode !== 'call')) {
+          sendError(ws, 'invalid_field', 'Screen sharing requires Hangout or Video Call mode.');
           return;
         }
         // Only a transient socket flag. Disconnecting releases the slot automatically.

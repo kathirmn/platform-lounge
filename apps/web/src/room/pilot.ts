@@ -18,11 +18,11 @@ const pick = (value: unknown, options: string) =>
 export function pilotReport(input: PilotInput) {
   const { health, userAgent: ua } = input;
   return JSON.stringify({
-    roomMode: pick(input.roomMode ?? 'study', 'study hangout'),
+    roomMode: pick(input.roomMode ?? 'study', 'study hangout call'),
     faceVideoActive: !!input.faceVideoActive,
     screenShareActive: !!input.screenShareActive,
-    phase: pick(health.phase, '7C'),
-    buildId: pick(health.buildId, 'phase7c-20261230-01'),
+    phase: pick(health.phase, '8A'),
+    buildId: pick(health.buildId, 'phase8a-20261230-01'),
     turnProvider: pick(health.turnProvider, 'cloudflare turnix metered mock unavailable'),
     relayPolicy: pick(input.relayPolicy, 'direct-only auto'),
     roomPeerCount: Number(input.roomPeerCount),

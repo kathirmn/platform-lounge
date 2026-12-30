@@ -39,4 +39,4 @@ export {
 } from './liveDesk.js';
 export { previewConstraints, type LinkSample } from './lanTurbo.js';
 
-export { watchScreen } from './hangout.js';
+export { FaceLadder, watchScreen, type FaceQualityProfile } from './hangout.js';
