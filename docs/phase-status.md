@@ -11,7 +11,8 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [ ] Phase 4 — Turn the phone into a drawing pad (`PENDING` — 4A–4B local & live deployed automated checks pass; awaiting physical phone 1-finger ink / 2-finger pinch-pan & rotation feel test)
 - [ ] Phase 5 — Connect four people and recover failures (`PENDING` — 5A–5D local & live deployed automated checks pass; awaiting real-device 5G+ ↔ Wi-Fi TURN recovery and the physical 4-device Wi-Fi check)
 - [ ] Phase 6 — Scan a set of pages and pilot the app (`PENDING` — 6A–6C local & live deployed automated checks pass; awaiting real-device checks and the 6D campus pilot)
-- [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge, 7B Offline Study Vault / Installable PWA, and 7C Audio Ergonomics / Host Controls / Study Timer / Dark Mode local & live deployed automated checks pass; awaiting physical multi-device checks)
+- [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge, 7B Offline Study Vault / Installable PWA, and 7C Audio Ergonomics / Host Controls / Study Timer / Dark Mode local & live deployed automated checks pass; owner completed live physical pass on `phase7c-20261230-01` with Cloudflare TURN; formal multi-device campus pilot 6D remains tracked separately)
+- [ ] Phase 8A — Video Call mode, unified face video & per-participant controls (`PENDING` — local & live deployed automated checks pass; awaiting physical multi-device Video Call / flip-camera / PiP feel check)
 
 ---
 
@@ -535,5 +536,57 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `630f42a` to return cleanly to `39c9e16` (Phase 7B).
   - **Next selectable step**: Combined physical multi-device walkthrough across Phases 3–7C.
+
+---
+
+### Live Physical Verification Note (2026-12-30 • `phase7c-20261230-01` + Cloudflare TURN)
+
+- **Date & build**: 2026-12-30, live deployed build `phase7c-20261230-01` on `https://platform-lounge.mnkathir2004.workers.dev/` with Cloudflare Realtime TURN enabled (`turnProvider: "cloudflare"`, `turnConfigured: true`, `TURN_METER_MODE=pilot-grant-cap`).
+- **Observed result**: Owner physically verified the live deployment across real devices, including live Cloudflare TURN 5G+ ↔ Wi-Fi recovery and full application checks, and requested four upgrades split into Phase 8A (below) and Phase 8B (Entertainment Mode upgrades — not yet started).
+- **Honest tracking**: Formal multi-device campus pilot (Phase 6D — 3 rehearsal groups + 10–12 campus groups in `docs/pilot/pilot-scorecard.md`) has not yet been run and remains tracked honestly as `PENDING`.
+
+---
+
+### Phase 8A • Video Call mode, unified face video & per-participant controls
+
+- Status — PENDING strictly for physical multi-device Video Call / flip-camera / PiP feel check. Local and live deployed automated checks: **PASS**. (All existing `PENDING` statuses for Phases 3–7C and formal Phase 6D campus pilot preserved untouched.)
+- Revision and files — Commit `f45f7b8` on `main`, build `phase8a-20261230-01`:
+  - Protocol & Worker `"call"` mode: `packages/protocol/src/signaling.ts`, `apps/worker/src/room/RoomDurableObject.ts`, `apps/worker/src/room/callMode.test.ts`, `apps/worker/src/buildInfo.ts`, `apps/web/src/signaling/client.ts`, `apps/web/src/room/pilot.ts`
+  - Unified face video, flip/mirror/post-consent camera picker & Call Mode quality ladder: `packages/rtc/src/hangout.ts`, `packages/rtc/src/index.ts`, `apps/web/src/room/useStudyRoomRtc.ts`, `apps/web/src/room/RoomMediaPanel.tsx`
+  - Reusable per-participant video tile & Study Mode filmstrip: `apps/web/src/video/ParticipantVideoTile.tsx`, `apps/web/src/video/ParticipantVideoTile.test.tsx`, `apps/web/src/video/StudyVideoStrip.tsx`
+  - Lazy FaceTime-class Video Call workspace: `apps/web/src/call/VideoCallWorkspace.tsx`, `apps/web/src/call/call.css`, `apps/web/src/call/callHelpers.ts`, `apps/web/src/call/callHelpers.test.ts`
+  - App shell & E2E: `apps/web/src/App.tsx`, `apps/web/src/styles.css`, `tests/e2e/phase8a.spec.ts`, `tests/e2e/phase5cd.spec.ts`, `tests/e2e/phase6d.spec.ts`, `tests/e2e/phase7b.spec.ts`, `tests/e2e/phase7c.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes (run serially in order) —
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run build` (`protocol` + `ink` + `export` + `camera` + `rtc` + `transfer` + `web` production bundle; **ZERO Vite `>500 kB` chunk warnings** — `index` 251.82 kB / 73.09 kB gzip, `react-vendor` 221.82 kB / 69.02 kB gzip, lazy `VideoCallWorkspace` 12.14 kB, lazy `pdf-vendor` 428.60 kB / 177.64 kB gzip) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: **190/190** tests passed across **37** files, including 7 new Phase 8A unit tests) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`; `Total Upload: 75.89 KiB / gzip: 16.13 KiB`; bindings `ROOMS`, `BUDGET`, `ASSETS`; `v1`/`v2` DO migrations and `keep_vars` untouched) → exit `0`
+  - `npx playwright test --workers=1` (full Phase 0–8A local regression suite against local `wrangler dev`: **28/28** tests passed in 3.9m) → exit `0`
+  - `curl -sS https://platform-lounge.mnkathir2004.workers.dev/api/health` (after 90s Cloudflare auto-deploy wait) → exit `0`: `{"ok":true,"phase":"8A","buildId":"phase8a-20261230-01","turnProvider":"cloudflare","turnConfigured":true}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase8a.spec.ts --workers=1` (live deployed Phase 8A suite, zero metered TURN grants used: **3/3** passed in 8.0s) → exit `0`
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (two isolated contexts: `1280×800` desktop Host + `390×844` mobile Guest, synthetic media devices) against local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/`).
+  - Physical multi-device Video Call / flip-camera / PiP feel check: **not yet run**.
+- Expected outcome and observed result —
+  - **`"call"` Room Mode**: Landing screen offers **Start study room**, **Start video call**, and **Start hangout lounge**; guest invite previews badge **Video Call**, **Study Room**, or **Hangout Lounge** with zero startup media prompts and `#fragment` scrubbing; host-only `room-mode-set` switches cleanly across `"study" | "hangout" | "call"` (non-hosts and companions rejected).
+  - **Unified Face Video & Self-Camera Ergonomics**: Study Mode supports opt-in face video (`360p @ 15 fps` voice/page-first priority) in a collapsible `<StudyVideoStrip>` (auto-collapsed until a camera turns on or **Show videos** is clicked, with lazy `pc.enableHangout()` preserving zero video transceivers when cameras stay off). Self-camera supports front/rear `flipCamera` via `replaceTrack`, auto-mirror on front camera / auto-unmirror on rear camera + manual mirror toggle, and post-consent `videoinput` device switching via `enumerateDevices()`.
+  - **Reusable `<ParticipantVideoTile>`**: Pin/Spotlight, capability-gated Fullscreen & Picture-in-Picture (PiP), local-only Hide Video toggle, per-peer volume slider (`0%–100%`) & local mute, active-speaker ring, raised-hand badge, and honest route badge (`Direct Local` / `Relayed`).
+  - **FaceTime-Class `<VideoCallWorkspace>` (lazy-loaded)**: Edge-to-edge 1-on-1 full-bleed cinema stage with **Fit / Fill** toggle, draggable corner-snapping self-PiP card (all 4 corners + minimize pill), 3–4 person adaptive group layout, auto-hiding translucent glass top/bottom controls (4s inactivity when video is active), live `MM:SS` duration, lightweight CSS video filters (`None`, `Warm Studio`, `Low-Light Boost`), adaptive Call Mode quality ladder (`720p @ 24–30 fps` baseline → `1080p @ 30 fps` on healthy `likely-local` LAN Turbo → step-down under `>3%` loss), P2P full-screen live reactions, and one-tap **Audio-Only** mode toggle.
+- Privacy and failure-path checks —
+  - Zero `getUserMedia` or `enumerateDevices` calls on landing or room join across both Study Mode and Video Call Mode (`__gumCalls + __enumCalls === 0`).
+  - Inspected all WebSocket frames (`framesent` & `framereceived`) across both local and live runs: zero `hangout-reaction`, `hangout-chat`, or media payloads crossed WebSocket signaling.
+  - Confirmed **0** unexpected console/page errors and **0px** horizontal overflow at `1280×800` desktop and `390×844` mobile in both Study Mode and Video Call Mode.
+- Earlier phase regressions — None. All 25 earlier Playwright E2E tests (Phase 0 through Phase 7C) and all 183 earlier Vitest unit tests pass unchanged alongside the new Phase 8A tests (`190/190` unit, `28/28` E2E).
+- Missing evidence or failing test —
+  - **Physical multi-device Video Call / flip-camera / PiP feel check to mark Phase 8A `PASS`**:
+    1. Open `https://platform-lounge.mnkathir2004.workers.dev/` on laptop Chrome + Android Chrome / iPhone Safari and click **Start video call** → join via invite link.
+    2. Confirm zero startup prompts, enable mic + camera, test **Flip camera** (front ↔ rear, verifying auto-mirror toggles cleanly), drag the self-PiP card across all 4 corners and minimize/restore it, test **Fit / Fill**, **Warm Studio** / **Low-Light Boost**, **Audio-Only**, and live reactions.
+    3. Switch to **Study Mode** to verify the collapsible **Show/Hide videos** filmstrip alongside the Study Canvas and test Pin, Hide video locally, and per-peer volume.
+    4. Record physical device/OS/browser results here to mark Phase 8A `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `f45f7b8` to return cleanly to `9b0eb6d` (Phase 7C).
+  - **Next selectable step**: Physical multi-device Video Call check or Phase 8B (Entertainment Mode upgrades — not yet started; requires explicit go-ahead).
+
 
 
