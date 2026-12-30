@@ -677,3 +677,13 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Layout checks — At `390×844` and `360×844`, no header or dock control is clipped or off screen. The vault deck title shortens with an ellipsis by design.
 - Live — Served bundle matched the local build. `/api/health` → phase `9B`, `phase9b-20261230-01`. `phase9.spec.ts` (direct-only): 2 passed of 4 runs. One failure was the check that media stays connected across a StudyLounge/Hangout switch, one a timeout on the landing screen. The same test passed 8/8 locally. Cause of the live failures not yet known.
 - Still open — In the `390×844` StudyLounge screenshots with cameras on and a page shared, the stage tabs and drawing tools are not visible. At `390` the PrivateTime control bar still covers the other participant's Mute button.
+
+### Phase 9B follow-up • Study stage layout
+
+- Status — PENDING owner visual sign-off and physical-device checks.
+- Revision — `a38b5c8` on `main`. The canvas shell, footer and stage viewport had no styles, so the stage overflowed, and a forced `scrollIntoView` after publishing pushed the tabs and drawing tools out of reach. Both are fixed. The PrivateTime tile footer now sits above the control bar on phones.
+- Commands and exit codes — `lint`, `build`, `typecheck` → `0`; `test` → `0` (211/211); Wrangler dry run → `0`; `npx playwright test --workers=1` → `0` (32/32).
+- Layout checks — At `390×844` and `360×844` with cameras on and a page shared: stage tabs, drawing tools, canvas and page strip are reachable above the dock for host and guest.
+- Live — Served bundle matched the local build. `phase9.spec.ts` (direct-only) failed 3 of 3: two on the media continuity check, one waiting for the Offline Vault canvas (cause unknown).
+- Open defect found while diagnosing — A remote participant's camera switches off for about 2 seconds roughly every 8 seconds. Logged from the `hangout-state` channel both live and on a local server. The sender's quality ladder (`FaceLadder` in `packages/rtc/src/hangout.ts`) drops to 0, which removes the video element on the other side. These layout changes did not touch that file. Why the ladder sees pressure is not yet known. This explains the continuity failures.
+- Still open — The intermittent Phase 7A screen-share failure. On desktop the zoom buttons now scroll inside the drawing tool column.
