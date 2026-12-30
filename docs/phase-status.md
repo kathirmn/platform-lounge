@@ -13,6 +13,7 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - [ ] Phase 6 — Scan a set of pages and pilot the app (`PENDING` — 6A–6C local & live deployed automated checks pass; awaiting real-device checks and the 6D campus pilot)
 - [ ] Phase 7 — Expand only after repeat use (`PENDING` — 7A Hangout Lounge, 7B Offline Study Vault / Installable PWA, and 7C Audio Ergonomics / Host Controls / Study Timer / Dark Mode local & live deployed automated checks pass; owner completed live physical pass on `phase7c-20261230-01` with Cloudflare TURN; formal multi-device campus pilot 6D remains tracked separately)
 - [ ] Phase 8A — Video Call mode, unified face video & per-participant controls (`PENDING` — local & live deployed automated checks pass; awaiting physical multi-device Video Call / flip-camera / PiP feel check)
+- [ ] Phase 8B — Join by Room Code, unified Study/Hangout screen sharing & Rave-style Watch Together (`PENDING` — local & live deployed automated checks pass; awaiting physical multi-device YouTube/local-file sync & auto-duck feel check)
 
 ---
 
@@ -587,6 +588,51 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Rollback and next selectable step —
   - **Rollback**: Revert commit `f45f7b8` to return cleanly to `9b0eb6d` (Phase 7C).
   - **Next selectable step**: Physical multi-device Video Call check or Phase 8B (Entertainment Mode upgrades — not yet started; requires explicit go-ahead).
+
+---
+
+### Phase 8B • Join by Room Code, Unified Screen Sharing & Rave-Style Watch Together
+
+- Status — PENDING strictly for physical multi-device YouTube/local-file Watch Together & auto-duck feel check. Local and live deployed automated checks: **PASS**. (All existing `PENDING` statuses for Phases 3–8A and formal Phase 6D campus pilot preserved untouched.)
+- Revision and files — Commit `f83d394` on `main`, build `phase8b-20261230-01`:
+  - Protocol & Watch Together schemas: `packages/protocol/src/watchTogether.ts`, `packages/protocol/src/watchTogether.test.ts`, `packages/protocol/src/signaling.ts`, `packages/protocol/src/hangout.ts`, `packages/protocol/src/index.ts`
+  - Worker Room Code Knock waiting room & health: `apps/worker/src/index.ts`, `apps/worker/src/room/RoomDurableObject.ts`, `apps/worker/src/room/knock.test.ts`, `apps/worker/src/buildInfo.ts`
+  - P2P Watch Sync engine & DataChannel: `packages/rtc/src/watchSync.ts`, `packages/rtc/src/watchSync.test.ts`, `packages/rtc/src/hangout.ts`, `packages/rtc/src/index.ts`
+  - Study Mode screen sharing & mutual exclusion: `apps/web/src/room/useStudyScreenShare.ts`, `apps/web/src/room/useStudyScreenShare.test.ts`, `apps/web/src/video/StudyScreenStage.tsx`
+  - Lazy Rave-style Watch Together stage & Hangout integration: `apps/web/src/hangout/WatchTogetherStage.tsx`, `apps/web/src/hangout/watchTogether.css`, `apps/web/src/hangout/HangoutWorkspace.tsx`
+  - App shell, client & E2E: `apps/web/src/signaling/client.ts`, `apps/web/src/room/pilot.ts`, `apps/web/src/App.tsx`, `apps/web/src/styles.css`, `tests/e2e/phase8b.spec.ts`, `tests/e2e/phase5cd.spec.ts`, `tests/e2e/phase6d.spec.ts`, `tests/e2e/phase7b.spec.ts`, `tests/e2e/phase7c.spec.ts`, `tests/e2e/phase8a.spec.ts`, `docs/phase-status.md`
+- Actual commands and exit codes (run serially in order) —
+  - `npm run lint` (`eslint .`) → exit `0`
+  - `npm run build` (`protocol` + `ink` + `export` + `camera` + `rtc` + `transfer` + `web` production bundle; **ZERO Vite `>500 kB` chunk warnings** — `index` 267.68 kB / 76.82 kB gzip, `react-vendor` 221.82 kB / 69.02 kB gzip, lazy `WatchTogetherStage` 22.69 kB / 7.10 kB gzip, lazy `VideoCallWorkspace` 12.15 kB, lazy `pdf-vendor` 428.60 kB / 177.64 kB gzip) → exit `0`
+  - `npm run typecheck` (`npm run typecheck --workspaces`) → exit `0`
+  - `npm run test` (`vitest run`: **205/205** tests passed across **41** files, including 15 new Phase 8B unit tests) → exit `0`
+  - `npx wrangler deploy --dry-run --config apps/worker/wrangler.jsonc` (`wrangler 4.177.0`; `Total Upload: 85.62 KiB / gzip: 17.38 KiB`; bindings `ROOMS`, `BUDGET`, `ASSETS`; `v1`/`v2` DO migrations and `keep_vars` untouched) → exit `0`
+  - Local Playwright regression suite (`npx playwright test --workers=1`): **30/31** passed on first run (caught a `WatchTogetherStage` unmount cleanup bug when switching to screen share in `phase7a.spec.ts`), fixed in 1 line (`WatchTogetherStage.tsx`), then `npx playwright test tests/e2e/phase7a.spec.ts tests/e2e/phase8b.spec.ts --workers=1` → exit `0` (**4/4** passed in 27.4s; **31/31** across Phases 0–8B)
+  - `curl -sS https://platform-lounge.mnkathir2004.workers.dev/api/health` → exit `0`: `{"ok":true,"phase":"8B","buildId":"phase8b-20261230-01","turnProvider":"cloudflare","turnConfigured":true}`
+  - `E2E_BASE_URL=https://platform-lounge.mnkathir2004.workers.dev npx playwright test tests/e2e/phase8b.spec.ts --workers=1` (live deployed Phase 8B suite, zero metered TURN grants used: **3/3** passed in 16.8s) → exit `0`
+- Device, OS, browser and network —
+  - Automated local & live deployed: Linux x86_64 (Ubuntu 24.04 VM), Node `v22.23.5`, Wrangler `4.177.0`, Playwright Chromium 161 (up to 3 isolated contexts: `1280×800` desktop Host + `390×844` mobile Guests, synthetic media devices & routed synthetic WebM fixture) against local `wrangler dev` and live Cloudflare Workers (`https://platform-lounge.mnkathir2004.workers.dev/`).
+  - Physical multi-device Watch Together / auto-duck / screen-share feel check: **not yet run**.
+- Expected outcome and observed result —
+  - **Join with Room Code (Host-Approved Waiting Room)**: Landing screen **"Join with room code"** card smart-routes pasted `/room/:code#<secret>` links directly to instant invite flow, or auto-uppercases 6-char room codes into `POST /api/rooms/:code/knock`. Guests wait on `knock-waiting-screen` with zero startup media prompts polling `POST /api/rooms/:code/knock/status` (JSON body only, constant-time hashed 192-bit `knockToken`). Host sees `host-knock-banner` across Study, Hangout, and Video Call modes with **Approve** (atomic single-use session minting, 4-peer cap re-checked) and **Deny** (`knock-outcome-notice`). Room header includes one-click **Copy code** alongside **Copy invite**.
+  - **Unified Study & Hangout Screen Sharing**: Study Mode adds **"Share screen / tab"** (`contentHint = "detail"` default, switchable to `motion`), dedicated `<StudyScreenStage>` with Fullscreen, Pin/Expand, PiP, and **Shared Screen / Study Deck** tab switching without losing approved deck pages or ink, plus strict mutual exclusion with Live Desk Camera (and companion torch OFF). Hangout Mode keeps `contentHint = "motion"` screen share coexisting cleanly with Watch Together in the single featured slot.
+  - **Rave-Style Smooth Watch Together (Hangout Mode, lazy-loaded)**: Drift-compensated P2P sync over negotiated `hangout-watch` DataChannel (`id: 66`, RTT/clock-offset estimator, `<0.25s` hold `1.0x`, `0.25s–1.50s` smooth nudge `1.06x`/`0.94x`, `>1.50s` seek, 4s heartbeat, immediate sync to new joiners, Host-only vs Anyone-can-control toggle). Supports YouTube links (`youtube-nocookie.com` embed), direct `.mp4`/`.webm` URLs, local video files via `captureStream()` with clean Object URL revocation, P2P **Up Next** queue with auto-advance, full-bleed **Theater Mode** with translucent live chat overlay & floating reactions, and independent **Video Volume** / **Friends Voice** mixer with **Auto-Duck on Speech** (~55% ducking, 600ms release).
+- Privacy and failure-path checks —
+  - Zero `getUserMedia` or `enumerateDevices` calls on landing or waiting room (`__gumCalls + __enumCalls === 0`).
+  - Worker rejects `knockToken` and `sessionToken` in URL query strings (`secret_in_query_forbidden`), enforces max 5 concurrent pending knocks + burst cooldown (`429 rate_limited`), `403 room_locked`, `409 room_full`, constant-time `knockToken` verification, atomic consumption on approval (replay returns `404`), and host-only `knock-decision` (`unauthorized_host_action`).
+  - Inspected all WebSocket frames (`framesent` & `framereceived`) across both local and live runs: zero `watch-sync`, `watch-queue`, `watch-ping`, or `watch-pong` frames crossed WebSocket signaling (`RoomDurableObject` also explicitly rejects all four with `forbidden_payload`).
+  - Confirmed **0** unexpected console/page errors and **0px** horizontal overflow at `1280×800` desktop and `390×844` mobile in both Light and Dark themes.
+- Earlier phase regressions — None remaining. All 28 earlier Playwright E2E tests (Phase 0 through Phase 8A) and all 190 earlier Vitest unit tests pass alongside the new Phase 8B tests (`205/205` unit, `31/31` E2E).
+- Missing evidence or failing test —
+  - **Physical multi-device Watch Together & Room Code check to mark Phase 8B `PASS`**:
+    1. Open `https://platform-lounge.mnkathir2004.workers.dev/` on laptop Chrome + Android Chrome / iPhone Safari; start a room, copy the 6-char code, and knock from the second device to verify waiting-room approval & denial.
+    2. In Study Mode, share a desktop screen/tab and verify mobile viewing + switching between **Shared Screen** and **Study Deck**.
+    3. In Hangout Mode, paste a YouTube link and/or pick a local `.mp4` file, verify smooth playback sync, Theater Mode + chat overlay, and **Auto-Duck on Speech** while talking.
+    4. Record physical device/OS/browser results here to mark Phase 8B `PASS`.
+- Rollback and next selectable step —
+  - **Rollback**: Revert commit `f83d394` to return cleanly to `e8a3b68` (Phase 8A).
+  - **Next selectable step**: Physical multi-device verification of Phases 8A–8B and formal Phase 6D campus pilot.
+
 
 
 
