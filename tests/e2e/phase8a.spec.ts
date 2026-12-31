@@ -62,7 +62,7 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261230-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-01' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 
@@ -143,6 +143,7 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
       const remoteTile = host.locator('[data-testid="participant-video-tile"]', {
         hasText: 'StudyGuest',
       });
+      await remoteTile.hover();
       await remoteTile.getByTestId('tile-pin-button').click();
       await expect(remoteTile).toHaveAttribute('data-pinned', 'true');
       await remoteTile.getByTestId('tile-hide-video-button').click();

@@ -698,3 +698,11 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Commands and exit codes — `lint`, `build`, `typecheck` → `0`; `test` → `0` (211/211); Wrangler dry run → `0`; `npx playwright test --workers=1` → `0` (38/38); `npm audit` → 0 vulnerabilities.
 - Not verified — The YouTube embed against youtube-nocookie.com, the companion-auth close path in a test, and 3–4 participant tile layouts.
 - Still open — Remote camera blinking off (see previous entry) and the intermittent Phase 7A screen-share failure.
+
+### Phase 9B follow-up • Retest report fixes (175d844)
+
+- Status — PENDING owner visual sign-off, real-device checks and a real TURN test. Build `phase9b-20261231-01`.
+- Camera blink — Cause: Chrome reported `bandwidth` limitation on a clean link while ramping up, and two readings paused video, which restarted the ramp. Bandwidth and freeze reports now lower quality only; loss, CPU limit or a slow relayed path can still pause it. Local measurement with fake cameras: StudyLounge 6 blinks in 30 s before, 0 after; Hangout and PrivateTime 0 over 60 s after.
+- Also fixed — A failed rejoin keeps the seat and drafts with a retry (F-064); a duplicated tab no longer loops (N1); a reloaded phone says how to re-pair (F-062, no resume); drawing tools expose `aria-pressed` (UX-007); hidden tile buttons ignore clicks (UX-030); rejected companion tickets are deleted (N3); preview and room-creation input checks (N4, N5); cache version covers unhashed files; rate-limit notice; Playwright job in CI.
+- Not changed — Three dev-only `ws` advisories under Wrangler (N6); the side panel already starts closed below 1040 px.
+- Commands and exit codes — `lint`, `build`, `typecheck` → `0`; `test` → `0` (212/212); Wrangler dry run → `0`; `npx playwright test --workers=1` → `1` (40 passed, 1 failed in a new test that had not turned the camera on); that spec file after the fix → `0` (16/16 over two repeats).

@@ -623,6 +623,7 @@ export function StudyCanvas({
           <button
             type="button"
             className={`btn btn-compact ${tool === 'pointer' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+            aria-pressed={tool === 'pointer' && !panMode}
             disabled={inkLocked}
             onClick={() => {
               setPanMode(false);
@@ -635,6 +636,7 @@ export function StudyCanvas({
           <button
             type="button"
             className={`btn btn-compact ${tool === 'pen' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+            aria-pressed={tool === 'pen' && !panMode}
             disabled={inkLocked}
             onClick={() => {
               setPanMode(false);
@@ -647,6 +649,7 @@ export function StudyCanvas({
           <button
             type="button"
             className={`btn btn-compact ${tool === 'highlighter' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+            aria-pressed={tool === 'highlighter' && !panMode}
             disabled={inkLocked}
             onClick={() => {
               setPanMode(false);
@@ -659,6 +662,7 @@ export function StudyCanvas({
           <button
             type="button"
             className={`btn btn-compact ${panMode ? 'btn-primary' : 'btn-secondary'}`}
+            aria-pressed={panMode}
             onClick={() => setPanMode((prev) => !prev)}
             data-testid="tool-pan"
           >

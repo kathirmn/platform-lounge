@@ -3098,11 +3098,9 @@ body.room-viewport-locked #root {
   opacity: 1;
 }
 
-/* On touch screens a hidden button must not be tappable; the first tap reveals it. */
-@media (hover: none) {
-  .participant-tile .participant-tile-overlay:not(.overlay-visible, :focus-within) {
-    pointer-events: none;
-  }
+/* A hidden button is never clickable; hovering, tapping or focusing the tile reveals it. */
+.participant-tile:not(:hover) .participant-tile-overlay:not(.overlay-visible, :focus-within) {
+  pointer-events: none;
 }
 
 /* All four faces fit a phone without sideways scrolling. */

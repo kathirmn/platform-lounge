@@ -22,7 +22,7 @@ export function pilotReport(input: PilotInput) {
     faceVideoActive: !!input.faceVideoActive,
     screenShareActive: !!input.screenShareActive,
     phase: pick(health.phase, '9B'),
-    buildId: pick(health.buildId, 'phase9b-20261230-01'),
+    buildId: pick(health.buildId, 'phase9b-20261231-01'),
     turnProvider: pick(health.turnProvider, 'cloudflare turnix metered mock unavailable'),
     relayPolicy: pick(input.relayPolicy, 'direct-only auto'),
     roomPeerCount: Number(input.roomPeerCount),

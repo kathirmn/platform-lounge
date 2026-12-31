@@ -7,13 +7,18 @@ export class FaceLadder {
   private since?: number;
   private last?: number;
   private bad = 0;
+  private severe = 0;
 
   constructor(private readonly profile: FaceQualityProfile = 'standard') {}
 
   update(s: LinkSample, now: number): number {
-    const pressure = (s.loss ?? 0) > 0.03 || s.limitation === 'cpu' || s.freeze ||
-      s.limitation === 'bandwidth' || (s.route === 'relayed' && (s.rttMs ?? 0) > 180);
+    // Only real trouble may switch video off. Chrome also reports a bandwidth limit while its
+    // estimate is still ramping up on a clean link; pausing for that restarts the ramp forever.
+    const hard = (s.loss ?? 0) > 0.03 || s.limitation === 'cpu' ||
+      (s.route === 'relayed' && (s.rttMs ?? 0) > 180);
+    const pressure = hard || s.freeze || s.limitation === 'bandwidth';
     this.bad = pressure ? this.bad + 1 : 0;
+    this.severe = hard ? this.severe + 1 : 0;
     const healthy = !pressure && s.route === 'likely-local' && (s.loss ?? 1) < 0.01 &&
       (s.rttMs ?? Infinity) < 30 && (!s.limitation || s.limitation === 'none');
     if (!healthy || now - (this.last ?? now) > 3500) this.since = undefined;
@@ -21,13 +26,13 @@ export class FaceLadder {
     if (healthy) this.since ??= now;
 
     if (this.profile === 'call') {
-      if (this.bad >= 3) return 0;
-      if (this.bad === 2) return 180;
+      if (this.severe >= 3) return 0;
+      if (this.bad >= 2) return 180;
       if (pressure) return 360;
       return this.since !== undefined && now - this.since >= 15000 ? 1080 : 720;
     }
 
-    if (this.bad >= 2) return 0;
+    if (this.severe >= 2) return 0;
     if (pressure) return 180;
     return this.since !== undefined && now - this.since >= 15000 ? 720 : 360;
   }

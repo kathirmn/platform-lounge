@@ -48,3 +48,13 @@ it('requires continuous LAN health and backs off before pausing under pressure',
     expect(ladder.update(healthy, 21000)).toBe(360);
   }
 });
+
+it('lowers quality but never switches video off for bandwidth or freeze reports alone', () => {
+  for (const profile of ['standard', 'call'] as const) {
+    const ladder = new FaceLadder(profile);
+    for (let i = 0; i < 10; i++) {
+      const sample = { route: 'unverified' as const, loss: 0, rttMs: 1, limitation: 'bandwidth', freeze: i % 2 === 0 };
+      expect(ladder.update(sample, i * 2000)).toBeGreaterThan(0);
+    }
+  }
+});

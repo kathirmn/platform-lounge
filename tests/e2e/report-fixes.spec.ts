@@ -149,3 +149,57 @@ test('API rejects bad input and secret query names in any case', async ({ reques
   const created = await request.post('/api/rooms', { data: { nickname: ' A\u0000\u0007li ' } });
   expect((await created.json()).nickname).toBe('Ali');
 });
+
+test('an offline reload keeps the seat and drafts, and rejoins when the network returns', async ({
+  browser,
+}) => {
+  const page = await open(browser);
+  await page.goto('/');
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.getByTestId('start-room-button').click();
+  await expect(page.getByTestId('connection-status')).toHaveText('Connected');
+  await uploadAndSharePage(page, { keepInTray: true });
+  await expect(page.getByTestId('draft-tray-close')).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.context().setOffline(true);
+  page.once('dialog', (dialog) => void dialog.accept());
+  await page.reload();
+  await expect(page.getByTestId('resume-retry')).toBeVisible();
+  await page.context().setOffline(false);
+  const retry = page.getByTestId('resume-retry');
+  if (await retry.isVisible()) await retry.click().catch(() => undefined);
+  await expect(page.getByTestId('connection-status')).toHaveText('Connected');
+  await expect(page.getByTestId('draft-tray-close')).toBeVisible();
+});
+
+test('a duplicated tab takes the seat without the two tabs fighting', async ({ browser }) => {
+  const first = await open(browser);
+  await first.goto('/');
+  await first.getByTestId('start-room-button').click();
+  await expect(first.getByTestId('connection-status')).toHaveText('Connected');
+  const stored = await first.evaluate(() => sessionStorage.getItem('platform-lounge-session')!);
+  const second = await first.context().newPage();
+  await second.addInitScript((value) => sessionStorage.setItem('platform-lounge-session', value), stored);
+  await second.goto(first.url());
+  await expect(second.getByTestId('connection-status')).toHaveText('Connected');
+  await expect(first.getByTestId('signaling-error')).toContainText('another tab');
+  await first.waitForTimeout(6000);
+  await expect(second.getByTestId('connection-status')).toHaveText('Connected');
+  await expect(first.getByTestId('connection-status')).not.toHaveText('Connected');
+});
+
+test('an invisible tile button cannot be clicked and drawing tools report their state', async ({
+  browser,
+}) => {
+  const { host } = await hostAndGuest(browser, 'start-room-button');
+  await uploadAndSharePage(host);
+  await expect(host.getByTestId('tool-pen')).toHaveAttribute('aria-pressed', 'true');
+  await expect(host.getByTestId('tool-pointer')).toHaveAttribute('aria-pressed', 'false');
+  await host.getByTestId('study-camera-toggle').click();
+  await expect(host.locator('.participant-tile-overlay').first()).toBeAttached();
+  await host.mouse.move(0, 0);
+  const overlay = host.locator('.participant-tile-overlay').first();
+  await expect(overlay).toHaveCSS('pointer-events', 'none');
+  await host.locator('.participant-tile').first().hover();
+  await expect(overlay).toHaveCSS('pointer-events', 'auto');
+});

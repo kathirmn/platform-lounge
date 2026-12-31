@@ -60,7 +60,7 @@ test.describe('Phase 7B — Offline Study Vault, Installable PWA & Keyboard Shor
     const healthRes = await request.get('/api/health');
     expect(healthRes.status()).toBe(200);
     const health = (await healthRes.json()) as Record<string, unknown>;
-    expect(health).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261230-01' });
+    expect(health).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-01' });
 
     const manifestRes = await request.get('/manifest.webmanifest');
     expect(manifestRes.status()).toBe(200);

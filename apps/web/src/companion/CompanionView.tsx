@@ -69,6 +69,9 @@ function cameraErrorText(err: unknown): string {
   return 'Could not start rear camera. Close other apps using the camera and try again.';
 }
 
+/** Remembers in this tab that pairing worked, to explain what a reload did. No secret is kept. */
+const PAIRED_FLAG = 'platform-lounge-was-paired';
+
 export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionViewProps) {
   const [stage, setStage] = useState<CompanionStage>('redeeming');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -226,7 +229,9 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       setErrorMessage(
         parsed.reason === 'secret_in_query'
           ? 'Pairing secrets are only allowed after the # fragment. Scan a fresh QR code from your laptop.'
-          : 'This pairing link is incomplete or invalid. Scan a fresh QR code from your laptop.'
+          : sessionStorage.getItem(PAIRED_FLAG)
+            ? 'Reloading this page unpaired the phone. On your laptop, open Phone QR and scan the new code. Pages already sent are still there.'
+            : 'This pairing link is incomplete or invalid. Scan a fresh QR code from your laptop.'
       );
       return;
     }
@@ -234,6 +239,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
     void (async () => {
       try {
         const result = await redeemCompanionPairing(parsed.roomCode, parsed.pairingSecret);
+        sessionStorage.setItem(PAIRED_FLAG, '1');
         // Immediately scrub #pairingSecret from browser history after redemption.
         scrubInviteFragment();
         setRedeemed(result);

@@ -164,6 +164,8 @@ function friendlyApiError(err: unknown): string {
 
 export function App({ userAgentOverride }: AppProps) {
   const [resumable, setResumable] = useState<StoredSession | null>(findResumable);
+  const [resumeFailed, setResumeFailed] = useState(false);
+  const [resumeAttempt, setResumeAttempt] = useState(0);
   const [locationState, setLocationState] = useState(getRouteLocation);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle');
@@ -189,6 +191,7 @@ export function App({ userAgentOverride }: AppProps) {
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [mode, setMode] = useState<RoomMode>('study');
   const [previewMode, setPreviewMode] = useState<RoomMode>();
+  const [previewLimited, setPreviewLimited] = useState(false);
   const [presenter, setPresenter] = useState<string | null>(null);
   const [peers, setPeers] = useState<readonly PeerInfo[]>([]);
   const [roomLocked, setRoomLocked] = useState(false);
@@ -499,7 +502,10 @@ export function App({ userAgentOverride }: AppProps) {
     if (!code) return;
     const abort = new AbortController();
     void fetch(`/api/rooms/${code}/mode`, { signal: abort.signal })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!abort.signal.aborted) setPreviewLimited(r.status === 429);
+        return r.json();
+      })
       .then(({ mode: fetchedMode }) => {
         if (
           !abort.signal.aborted &&
@@ -703,6 +709,10 @@ export function App({ userAgentOverride }: AppProps) {
             } else {
               companionPcRef.current?.denyTurn(turnMsg.message);
             }
+          },
+          onSuperseded: () => {
+            setPeers([]);
+            setSignalingError('This room is open in another tab. Reconnect here to use this tab instead.');
           },
           onError: (_code, message) => {
             setSignalingError(message);
@@ -1014,16 +1024,32 @@ export function App({ userAgentOverride }: AppProps) {
         if (saved) setDrafts(saved);
         setMode(ticket.mode ?? 'study');
         startSignalingSession({ ...resumable, wsTicket: ticket.wsTicket });
-      } catch {
-        if (!cancelled) forgetSession(resumable);
-      } finally {
-        if (!cancelled) setResumable(null);
+        setResumable(null);
+      } catch (err) {
+        if (cancelled) return;
+        // Only a definite refusal drops the seat and drafts. Offline, 5xx or a full room can pass.
+        if (err instanceof ApiError && [400, 403, 404].includes(err.status)) {
+          forgetSession(resumable);
+          setResumable(null);
+        } else {
+          setResumeFailed(true);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [resumable, startSignalingSession]);
+  }, [resumable, resumeAttempt, startSignalingSession]);
+
+  const retryResume = useCallback(() => {
+    setResumeFailed(false);
+    setResumeAttempt((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    if (!resumeFailed) return;
+    window.addEventListener('online', retryResume);
+    return () => window.removeEventListener('online', retryResume);
+  }, [resumeFailed, retryResume]);
 
   const handleCopyPilotReport = useCallback(async () => {
     const peersInfo = rtc.diagnosticPeers();
@@ -1129,7 +1155,29 @@ export function App({ userAgentOverride }: AppProps) {
   if (!activeSession && resumable) {
     return (
       <section className="card" style={{ margin: 'auto' }} role="status" data-testid="resuming-room">
-        <p className="muted-text">Rejoining room {resumable.roomCode}…</p>
+        <p className="muted-text">
+          {resumeFailed
+            ? `Could not rejoin room ${resumable.roomCode} yet. Your unpublished drafts are kept on this device.`
+            : `Rejoining room ${resumable.roomCode}…`}
+        </p>
+        {resumeFailed && (
+          <div className="action-row">
+            <button type="button" className="btn btn-primary" onClick={retryResume} data-testid="resume-retry">
+              Try again
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                forgetSession(resumable);
+                setResumable(null);
+                navigateTo('/');
+              }}
+            >
+              Leave and discard drafts
+            </button>
+          </div>
+        )}
       </section>
     );
   }
@@ -1386,6 +1434,11 @@ export function App({ userAgentOverride }: AppProps) {
                     </span>
                   </h1>
                 </div>
+                {previewLimited && (
+                  <p className="muted-text" role="status">
+                    Too many lookups right now, so the room type is hidden. You can still join.
+                  </p>
+                )}
                 {previewMode && (
                   <span className="badge badge-neutral" data-testid="invite-mode">
                     {previewMode === 'call'

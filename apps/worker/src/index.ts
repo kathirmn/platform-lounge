@@ -47,7 +47,9 @@ const PREVIEW_LIMIT = 60;
 const previewHits = new Map<string, { count: number; resetAt: number }>();
 
 function previewAllowed(client: string, now: number): boolean {
-  if (previewHits.size > 1000) previewHits.clear();
+  if (previewHits.size > 1000) {
+    for (const [key, hit] of previewHits) if (now >= hit.resetAt) previewHits.delete(key);
+  }
   const entry = previewHits.get(client);
   if (!entry || now >= entry.resetAt) {
     previewHits.set(client, { count: 1, resetAt: now + 60_000 });
@@ -109,9 +111,11 @@ export default {
         const raw = await request.text();
         if (raw.trim()) {
           try {
-            const parsed = JSON.parse(raw) as { nickname?: unknown; mode?: unknown } | null;
-            mode = parsed?.mode;
-            nickname = parsed?.nickname;
+            const parsed: unknown = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              return apiError('invalid_json', 400);
+            }
+            ({ mode, nickname } = parsed as { nickname?: unknown; mode?: unknown });
           } catch {
             return apiError('invalid_json', 400);
           }
@@ -133,7 +137,7 @@ export default {
         return apiError('room_allocation_failed', 503);
       }
 
-      const preview = /^[/]api[/]rooms[/]([A-Za-z0-9]{4,16})[/]mode$/.exec(url.pathname);
+      const preview = /^[/]api[/]rooms[/]([^/]+)[/]mode$/.exec(url.pathname);
       if (preview && request.method === 'GET') {
         if (!isValidRoomCode(preview[1]!.toUpperCase())) {
           return apiError('invalid_room_code', 400);

@@ -61,6 +61,7 @@ export interface SignalingCallbacks {
     reason: string;
   }): void;
   onTurn?(message: Extract<ServerSignalingMessage, { type: 'turn-credentials' | 'turn-denied' }>): void;
+  onSuperseded?: () => void;
   onError(code: SignalingErrorCode | 'network_error', message: string): void;
 }
 
@@ -320,6 +321,13 @@ export class SignalingClient {
         return;
       }
       this.socket = null;
+
+      // The same seat opened elsewhere. Reconnecting would take it back and the tabs would loop.
+      if (event.code === 4009) {
+        this.callbacks.onConnectionStateChange('disconnected');
+        this.callbacks.onSuperseded?.();
+        return;
+      }
 
       // Terminal closes: intentional leave, room expired, invalid ticket, room full, companion revoked, kicked, or no reconnect sessionToken.
       if (

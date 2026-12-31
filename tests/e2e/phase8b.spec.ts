@@ -142,7 +142,7 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261230-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-01' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 

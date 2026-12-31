@@ -31,6 +31,7 @@ export function saveSession(session: StoredSession): void {
 export function loadSession(roomCode: string): StoredSession | null {
   try {
     const stored = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? 'null') as StoredSession | null;
+    if (stored && stored.expiresAt <= Date.now()) clearSession();
     return stored && stored.roomCode === roomCode && stored.expiresAt > Date.now() ? stored : null;
   } catch {
     return null;

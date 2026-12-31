@@ -1161,6 +1161,7 @@ export class RoomDurableObject {
       }
 
       if (record.role === 'companion' && meta.mode && meta.mode !== 'study') {
+        await this.ctx.storage.delete(ticketKey);
         sendError(ws, 'invalid_ticket', 'Phone pairing requires Study Mode.');
         try {
           ws.close(4003, 'Phone pairing requires Study Mode');

@@ -13,7 +13,12 @@ function precacheAssets(): Plugin {
       const assets = readdirSync(resolve(dist, 'assets'))
         .sort()
         .map((name) => `/assets/${name}`);
-      const build = createHash('sha256').update(assets.join()).digest('hex').slice(0, 12);
+      // Unhashed shell files count too, so a change to either replaces the cache.
+      const hash = createHash('sha256').update(assets.join());
+      for (const name of ['theme.js', 'manifest.webmanifest']) {
+        hash.update(readFileSync(resolve(dist, name)));
+      }
+      const build = hash.digest('hex').slice(0, 12);
       const sw = resolve(dist, 'sw.js');
       writeFileSync(
         sw,
