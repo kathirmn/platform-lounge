@@ -142,7 +142,7 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-02' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 
@@ -360,7 +360,7 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
       await guestPage.getByTestId('toggle-hangout-drawer').click();
       await guestPage.getByTestId('watch-queue-toggle').click();
       await expect(guestPage.getByTestId('watch-queue-item')).toHaveCount(1, { timeout: 10_000 });
-      await guestPage.getByTestId('toggle-hangout-drawer').click();
+      await guestPage.getByRole('button', { name: 'Close panel' }).click();
 
       // 2. Load deterministic HTML5 WebM fixture from Source tab and sync Play -> Pause
       await hostPage.getByTestId('hangout-tab-source').click();
@@ -385,10 +385,12 @@ test.describe('Phase 8B — Room Code Knock, Study Screen Share & Rave-Style Wat
 
       // 3. Test Audio Mixer sliders & Auto-Duck toggle
       await guestPage.getByTestId('watch-video-volume').fill('70');
+      await guestPage.getByTestId('watch-mixer-button').click();
       await guestPage.getByTestId('watch-voice-volume').fill('80');
-      await expect(guestPage.getByTestId('watch-autoduck-toggle')).toBeChecked();
-      await guestPage.getByTestId('watch-autoduck-toggle').uncheck();
-      await expect(guestPage.getByTestId('watch-autoduck-toggle')).not.toBeChecked();
+      await expect(guestPage.getByTestId('watch-autoduck-toggle')).toHaveAttribute('aria-pressed', 'true');
+      await guestPage.getByTestId('watch-autoduck-toggle').click();
+      await expect(guestPage.getByTestId('watch-autoduck-toggle')).toHaveAttribute('aria-pressed', 'false');
+      await guestPage.keyboard.press('Escape');
 
       // 4. Test Theater Mode + translucent chat overlay
       await hostPage.getByTestId('watch-theater-toggle').click();

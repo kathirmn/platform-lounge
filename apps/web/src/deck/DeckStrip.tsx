@@ -1,4 +1,7 @@
+import { useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Camera, Ellipsis, FolderX, Trash2 } from 'lucide-react';
 import type { DeckPageView, OutboundTransferView } from '../room/useStudyRoomRtc';
+import { IconButton, Row, RowGroup, Sheet } from '../ui/kit';
 
 interface DeckStripProps {
   readonly pages: readonly DeckPageView[];
@@ -41,12 +44,14 @@ export function DeckStrip({
   const viewedIndex = pages.findIndex((page) => page.pageId === viewedPageId);
   const viewed = pages[viewedIndex];
   const presenterIndex = pages.findIndex((page) => page.pageId === presenterPageId);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const optionsButton = useRef<HTMLButtonElement>(null);
   const own = pages.filter((page) => page.isOwn);
   const ownIndex = own.findIndex((page) => page.pageId === viewedPageId);
 
   return (
-    <section className="deck-panel" aria-labelledby="deck-heading" data-testid="deck-strip">
-      <div className="panel-header">
+    <section className="pages" aria-labelledby="deck-heading" data-testid="deck-strip">
+      <div className="sr-only">
         <h2 id="deck-heading" className="section-title">
           Study pages
         </h2>
@@ -55,7 +60,7 @@ export function DeckStrip({
         </span>
       </div>
 
-      <div className="deck-thumbs">
+      <div className="pages-list">
         {pages.map((page, index) => {
           const receipt = page.isOwn
             ? receiptText(transfers.find((transfer) => transfer.key === page.key))
@@ -64,7 +69,7 @@ export function DeckStrip({
             <button
               key={page.pageId}
               type="button"
-              className={`deck-thumb ${page.pageId === viewedPageId ? 'deck-thumb-active' : ''}`}
+              className={`page${page.pageId === viewedPageId ? ' page-on' : ''}`}
               aria-current={page.pageId === viewedPageId ? 'page' : undefined}
               aria-label={`Open page ${index + 1} of ${pages.length} from ${page.isOwn ? 'you' : page.publisherName}`}
               onClick={() => onSelect(page.pageId)}
@@ -75,14 +80,12 @@ export function DeckStrip({
               data-has-image={String(page.image !== null)}
             >
               {page.image ? (
-                <img src={page.image.objectUrl} alt="" className="deck-thumb-image" />
+                <img src={page.image.objectUrl} alt="" />
               ) : (
-                <span className="deck-thumb-image deck-thumb-waiting">Waiting</span>
+                <span className="page-waiting">Waiting</span>
               )}
-              <span>
-                {index + 1}/{pages.length}
-              </span>
-              {receipt && <span className="muted-text">{receipt}</span>}
+              <span className="page-number">{index + 1}</span>
+              {receipt && <span className="sr-only">{receipt}</span>}
             </button>
           );
         })}
@@ -114,59 +117,75 @@ export function DeckStrip({
       )}
 
       {viewed?.isOwn && (
-        <div className="action-row" role="group" aria-label={`Manage page ${viewedIndex + 1}`}>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            aria-pressed={retakePageId === viewed.pageId}
-            onClick={() => onRetake(viewed.pageId)}
-            data-testid="deck-retake-button"
-          >
-            Retake page {viewedIndex + 1}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            disabled={ownIndex === 0}
-            onClick={() => onMove(viewed.pageId, -1)}
-            data-testid="deck-move-earlier-button"
-          >
-            Move earlier
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            disabled={ownIndex === own.length - 1}
-            onClick={() => onMove(viewed.pageId, 1)}
-            data-testid="deck-move-later-button"
-          >
-            Move later
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            onClick={() => {
-              if (window.confirm(`Remove page ${viewedIndex + 1} and its ink for everyone?`)) {
-                onRemove(viewed.pageId);
-              }
-            }}
-            data-testid="deck-remove-button"
-          >
-            Remove page
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            onClick={() => {
-              if (window.confirm('Close your deck? Your pages and their ink are removed for everyone.')) {
-                onCloseDeck();
-              }
-            }}
-            data-testid="deck-close-button"
-          >
-            Close my deck
-          </button>
-        </div>
+        <IconButton
+          icon={Ellipsis}
+          label={`Page ${viewedIndex + 1} options`}
+          aria-haspopup="dialog"
+          aria-expanded={optionsOpen}
+          buttonRef={optionsButton}
+          onClick={() => setOptionsOpen((v) => !v)}
+          data-testid="deck-page-options"
+        />
+      )}
+      {viewed?.isOwn && optionsOpen && (
+        <Sheet
+          title={`Page ${viewedIndex + 1}`}
+          anchor={optionsButton}
+          onClose={() => setOptionsOpen(false)}
+        >
+          <RowGroup>
+            <Row
+              icon={Camera}
+              label="Retake photo"
+              value={retakePageId === viewed.pageId ? 'Waiting for photo' : undefined}
+              onClick={() => {
+                setOptionsOpen(false);
+                onRetake(viewed.pageId);
+              }}
+              data-testid="deck-retake-button"
+            />
+            <Row
+              icon={ArrowLeft}
+              label="Move earlier"
+              disabled={ownIndex === 0}
+              onClick={() => onMove(viewed.pageId, -1)}
+              data-testid="deck-move-earlier-button"
+            />
+            <Row
+              icon={ArrowRight}
+              label="Move later"
+              disabled={ownIndex === own.length - 1}
+              onClick={() => onMove(viewed.pageId, 1)}
+              data-testid="deck-move-later-button"
+            />
+          </RowGroup>
+          <RowGroup>
+            <Row
+              icon={Trash2}
+              label="Remove page"
+              danger
+              onClick={() => {
+                if (window.confirm(`Remove page ${viewedIndex + 1} and its ink for everyone?`)) {
+                  setOptionsOpen(false);
+                  onRemove(viewed.pageId);
+                }
+              }}
+              data-testid="deck-remove-button"
+            />
+            <Row
+              icon={FolderX}
+              label="Remove all my pages"
+              danger
+              onClick={() => {
+                if (window.confirm('Close your deck? Your pages and their ink are removed for everyone.')) {
+                  setOptionsOpen(false);
+                  onCloseDeck();
+                }
+              }}
+              data-testid="deck-close-button"
+            />
+          </RowGroup>
+        </Sheet>
       )}
     </section>
   );

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Hand, Highlighter, Minus, MousePointer2, Pen, Plus, Scan, Undo2 } from 'lucide-react';
+import { IconButton } from '../ui/kit';
 import {
   computeContainRect,
   normalizedToViewport,
@@ -210,7 +212,7 @@ export function StudyCanvas({
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, viewportSize.width, viewportSize.height);
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = '#1c1c1e';
     ctx.fillRect(0, 0, viewportSize.width, viewportSize.height);
 
     const contain = computeContainRect(
@@ -597,11 +599,11 @@ export function StudyCanvas({
 
   return (
     <section
-      className="study-canvas-panel"
+      className="canvas"
       aria-labelledby="study-canvas-heading"
       data-testid={mode === 'sketch-pad' ? 'companion-sketch-canvas-panel' : 'study-canvas-panel'}
     >
-      <div className="panel-header">
+      <div className={mode === 'sketch-pad' ? 'panel-header' : 'sr-only'}>
         <h2 id="study-canvas-heading" className="section-title">
           {mode === 'sketch-pad' ? 'Phone Sketch Pad' : 'Shared study canvas'}
         </h2>
@@ -620,9 +622,10 @@ export function StudyCanvas({
 
       <div className="canvas-toolbar" role="toolbar" aria-label="Study ink tools">
         <div className="canvas-tool-group">
-          <button
-            type="button"
-            className={`btn btn-compact ${tool === 'pointer' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+          <IconButton
+            icon={MousePointer2}
+            label="Pointer"
+            tone={tool === 'pointer' && !panMode ? 'on' : 'plain'}
             aria-pressed={tool === 'pointer' && !panMode}
             disabled={inkLocked}
             onClick={() => {
@@ -630,12 +633,11 @@ export function StudyCanvas({
               setTool('pointer');
             }}
             data-testid="tool-pointer"
-          >
-            Pointer
-          </button>
-          <button
-            type="button"
-            className={`btn btn-compact ${tool === 'pen' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+          />
+          <IconButton
+            icon={Pen}
+            label="Pen"
+            tone={tool === 'pen' && !panMode ? 'on' : 'plain'}
             aria-pressed={tool === 'pen' && !panMode}
             disabled={inkLocked}
             onClick={() => {
@@ -643,12 +645,11 @@ export function StudyCanvas({
               setTool('pen');
             }}
             data-testid="tool-pen"
-          >
-            Pen
-          </button>
-          <button
-            type="button"
-            className={`btn btn-compact ${tool === 'highlighter' && !panMode ? 'btn-primary' : 'btn-secondary'}`}
+          />
+          <IconButton
+            icon={Highlighter}
+            label="Highlighter"
+            tone={tool === 'highlighter' && !panMode ? 'on' : 'plain'}
             aria-pressed={tool === 'highlighter' && !panMode}
             disabled={inkLocked}
             onClick={() => {
@@ -656,18 +657,15 @@ export function StudyCanvas({
               setTool('highlighter');
             }}
             data-testid="tool-highlighter"
-          >
-            Highlighter
-          </button>
-          <button
-            type="button"
-            className={`btn btn-compact ${panMode ? 'btn-primary' : 'btn-secondary'}`}
+          />
+          <IconButton
+            icon={Hand}
+            label="Move page"
+            tone={panMode ? 'on' : 'plain'}
             aria-pressed={panMode}
             onClick={() => setPanMode((prev) => !prev)}
             data-testid="tool-pan"
-          >
-            {panMode ? 'Pan: ON' : 'Pan'}
-          </button>
+          />
         </div>
 
         <div className="canvas-color-group" role="group" aria-label="Ink colors">
@@ -686,48 +684,18 @@ export function StudyCanvas({
         </div>
 
         <div className="canvas-tool-group">
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
+          <IconButton
+            icon={Undo2}
+            label="Undo"
             disabled={inkLocked || !myLatestStroke}
             onClick={() => onUndo(myLatestStroke?.strokeId)}
             data-testid="ink-undo-button"
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            disabled={zoom <= MIN_ZOOM}
-            onClick={handleZoomOut}
-            data-testid="canvas-zoom-out"
-          >
-            −
-          </button>
-          <span className="zoom-readout" data-testid="canvas-zoom-readout">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            disabled={zoom >= MAX_ZOOM}
-            onClick={handleZoomIn}
-            data-testid="canvas-zoom-in"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            onClick={handleZoomReset}
-            data-testid="canvas-zoom-reset"
-          >
-            Reset
-          </button>
+          />
         </div>
+        {inkLocked && <span className="canvas-paused">Ink paused</span>}
       </div>
 
-      <div ref={stageRef} className="study-canvas-stage">
+      <div ref={stageRef} className="canvas-stage">
         <canvas
           ref={canvasRef}
           className="study-canvas-el"
@@ -751,9 +719,34 @@ export function StudyCanvas({
           }
           data-remote-pointer-count={remotePointers.length}
         />
+        <div className="canvas-zoom" role="group" aria-label="Zoom">
+          <IconButton
+            icon={Minus}
+            label="Zoom out"
+            disabled={zoom <= MIN_ZOOM}
+            onClick={handleZoomOut}
+            data-testid="canvas-zoom-out"
+          />
+          <span className="zoom-readout" data-testid="canvas-zoom-readout">
+            {Math.round(zoom * 100)}%
+          </span>
+          <IconButton
+            icon={Plus}
+            label="Zoom in"
+            disabled={zoom >= MAX_ZOOM}
+            onClick={handleZoomIn}
+            data-testid="canvas-zoom-in"
+          />
+          <IconButton
+            icon={Scan}
+            label="Fit page"
+            onClick={handleZoomReset}
+            data-testid="canvas-zoom-reset"
+          />
+        </div>
       </div>
 
-      <p className="muted-text" style={{ marginTop: '0.5rem', marginBottom: 0 }}>
+      <p className={mode === 'sketch-pad' ? 'muted-text' : 'sr-only'}>
         {mode === 'sketch-pad'
           ? '1 finger draws live ink · 2 fingers pinch-zoom & pan without stray marks.'
           : 'Independent local zoom & pan · strokes stay locked to the exact page symbols for everyone.'}

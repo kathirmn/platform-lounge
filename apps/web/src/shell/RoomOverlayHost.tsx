@@ -1,3 +1,5 @@
+import { X } from 'lucide-react';
+import { IconButton } from '../ui/kit';
 import { useEffect, useRef } from 'react';
 import type { ServerKnockRequestMessage } from '@platform-lounge/protocol';
 import type { ConnectionState } from '../signaling/client';
@@ -130,14 +132,14 @@ export function RoomOverlayHost({
 
       {autoplayBlocked && (
         <div className="overlay-toast" role="status">
-          <span>Browser paused remote speaker audio.</span>
+          <span>Your browser paused the sound.</span>
           <button
             type="button"
             className="btn btn-primary btn-compact"
             onClick={onUnlockAudio}
             data-testid="unlock-audio-button"
           >
-            Enable speaker audio
+            Turn on sound
           </button>
         </div>
       )}
@@ -163,38 +165,37 @@ export function RoomOverlayHost({
           data-testid="keyboard-shortcuts-dialog"
           ref={shortcutsRef}
         >
-          <div className="studio-modal-body" style={{ maxWidth: '420px' }}>
+          <div className="studio-modal-body shortcuts">
             <div className="panel-header">
               <h2 id="shortcuts-dialog-heading" className="section-title">
                 Keyboard shortcuts
               </h2>
-              <button
-                type="button"
-                className="btn btn-secondary btn-compact"
-                onClick={onCloseShortcuts}
-                aria-label="Close shortcuts"
-              >
-                ×
-              </button>
+              <IconButton icon={X} size="sm" label="Close shortcuts" onClick={onCloseShortcuts} />
             </div>
             <ul className="shortcut-list" data-testid="keyboard-shortcuts-help">
               <li>
-                <kbd>M</kbd> Toggle microphone mute / unmute
+                <span>Mute or unmute</span>
+                <span className="keys"><kbd>M</kbd></span>
               </li>
               <li>
-                <kbd>Space</kbd> Hold while muted for Push-to-Talk (after mic permission)
+                <span>Hold to talk while muted</span>
+                <span className="keys"><kbd>Space</kbd></span>
               </li>
               <li>
-                <kbd>H</kbd> Raise / lower hand
+                <span>Raise or lower your hand</span>
+                <span className="keys"><kbd>H</kbd></span>
               </li>
               <li>
-                <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> Switch Study Canvas tool (Pointer / Pen / Highlighter)
+                <span>Pointer, pen, highlighter</span>
+                <span className="keys"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span>
               </li>
               <li>
-                <kbd>Ctrl+Z</kbd> / <kbd>Cmd+Z</kbd> Undo latest stroke in Study Mode
+                <span>Undo</span>
+                <span className="keys"><kbd>Ctrl</kbd><kbd>Z</kbd></span>
               </li>
               <li>
-                <kbd>←</kbd> / <kbd>→</kbd> Previous / Next page in a multi-page Study Deck
+                <span>Previous or next page</span>
+                <span className="keys"><kbd>←</kbd><kbd>→</kbd></span>
               </li>
             </ul>
           </div>

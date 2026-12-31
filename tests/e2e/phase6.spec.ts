@@ -142,7 +142,7 @@ async function join({ page }: Device, invite: string, name: string): Promise<voi
     timeout: 20_000,
   });
   if ((page.viewportSize()?.width ?? 1280) < 1040) {
-    await page.getByTestId('toggle-side-rail').click();
+    await page.getByRole('button', { name: 'Close inspector' }).click();
   }
 }
 
@@ -352,6 +352,7 @@ test('five-page batch: private drafts, selective retake, missing-page recovery a
 
   // Retake the middle page. Only its revision and ink change, and only it is sent.
   await thumbs(owner.page).nth(2).click();
+  await owner.page.getByTestId('deck-page-options').click();
   await owner.page.getByTestId('deck-retake-button').click();
   await input.setInputFiles(photo(8));
   await expect(owner.page.getByTestId('draft-share-button')).toHaveText('Replace page 3 for everyone');
@@ -482,6 +483,7 @@ test('live desk: explicit start, and every way out stops all video', async ({ br
 
   // Close the deck.
   await owner.page.getByTestId('study-stage-tab-deck').click();
+  await owner.page.getByTestId('deck-page-options').click();
   await owner.page.getByTestId('deck-close-button').click();
   await expectStopped(owner.page, ada.page);
   await expect(ada.page.getByTestId('deck-strip')).toHaveCount(0);

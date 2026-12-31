@@ -68,7 +68,7 @@ test('controls stay reachable at desktop, tablet, phone and landscape sizes', as
     }
     await host.waitForTimeout(2500);
     for (const [i, p] of pages.entries()) {
-      expect(await audit(p, ['.participant-tile-footer button', tid('call-mic-button')]), `${tag} CALL ${i}`).toEqual([]);
+      expect(await audit(p, ['.vt-options', tid('call-mic-button')]), `${tag} CALL ${i}`).toEqual([]);
     }
     for (const p of pages) await p.context().close();
   }

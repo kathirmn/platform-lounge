@@ -1,3 +1,5 @@
+import { Images, RotateCw, Wand2 } from 'lucide-react';
+import { Row, RowGroup } from '../ui/kit';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DraftMemoryManager,
@@ -27,7 +29,7 @@ interface PrivateDraftReviewProps {
 
 const CROP_PRESETS: Array<{ id: string; label: string; crop: CropRect }> = [
   { id: 'full', label: 'Full page', crop: FULL_CROP },
-  { id: 'center', label: 'Center 85%', crop: { x: 0.075, y: 0.075, width: 0.85, height: 0.85 } },
+  { id: 'center', label: 'Center', crop: { x: 0.075, y: 0.075, width: 0.85, height: 0.85 } },
   { id: 'top', label: 'Top half', crop: { x: 0, y: 0, width: 1, height: 0.55 } },
   { id: 'bottom', label: 'Bottom half', crop: { x: 0, y: 0.45, width: 1, height: 0.55 } },
 ];
@@ -175,7 +177,7 @@ export function PrivateDraftReview({
     >
       <div className="panel-header">
         <h2 id="draft-review-heading" className="section-title">
-          Private draft review
+          Review your page
         </h2>
         <span className="badge badge-neutral">{sourceLabel(draft.source)}</span>
       </div>
@@ -215,14 +217,12 @@ export function PrivateDraftReview({
       </div>
 
       <div className="draft-controls">
-        <div className="action-row" role="group" aria-label="Crop presets">
+        <div className="segments" role="group" aria-label="Crop presets">
           {CROP_PRESETS.map((preset) => (
             <button
               key={preset.id}
               type="button"
-              className={`btn btn-compact ${
-                cropPreset === preset.id ? 'btn-primary' : 'btn-secondary'
-              }`}
+              aria-pressed={cropPreset === preset.id}
               onClick={() => handleSelectPreset(preset.id, preset.crop)}
               data-testid={`draft-crop-${preset.id}`}
             >
@@ -231,41 +231,35 @@ export function PrivateDraftReview({
           ))}
         </div>
 
-        <div className="action-row">
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
+        <RowGroup label="Adjust">
+          <Row
+            icon={RotateCw}
+            label="Rotate"
+            value={`${rotation}°`}
             onClick={handleRotate}
             data-testid="draft-rotate-button"
-          >
-            Rotate 90° ({rotation}°)
-          </button>
-
-          <button
-            type="button"
-            className={`btn btn-compact ${inkBoost ? 'btn-primary' : 'btn-secondary'}`}
-            aria-pressed={inkBoost}
+          />
+          <Row
+            icon={Wand2}
+            label="Ink Boost"
+            value="Clearer handwriting"
+            on={inkBoost}
             onClick={() => {
               setInkBoost((prev) => !prev);
               setShowOriginalCompare(false);
             }}
             data-testid="draft-ink-boost-toggle"
-          >
-            {inkBoost ? 'Ink Boost: ON' : 'Ink Boost: OFF'}
-          </button>
-
+          />
           {inkBoost && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-compact"
-              aria-pressed={showOriginalCompare}
+            <Row
+              icon={Images}
+              label="Show original"
+              on={showOriginalCompare}
               onClick={() => setShowOriginalCompare((prev) => !prev)}
               data-testid="draft-compare-original-toggle"
-            >
-              {showOriginalCompare ? 'Show Ink Boost' : 'Compare original'}
-            </button>
+            />
           )}
-        </div>
+        </RowGroup>
       </div>
 
       {renderError && (
@@ -288,7 +282,7 @@ export function PrivateDraftReview({
         </p>
       )}
 
-      <div className="action-row" style={{ marginTop: '0.85rem' }}>
+      <div className="draft-actions">
         {!isTrayDraft && (
           <button
             type="button"
@@ -297,7 +291,7 @@ export function PrivateDraftReview({
             onClick={() => approved && onShareApproved(approved)}
             data-testid="draft-share-button"
           >
-            {item.target ? `Replace ${replacing ?? 'page'} for everyone` : 'Share page with room'}
+            {item.target ? `Replace ${replacing ?? 'page'} for everyone` : 'Share with everyone'}
           </button>
         )}
         <button
@@ -309,7 +303,7 @@ export function PrivateDraftReview({
           }
           data-testid="draft-add-to-deck-button"
         >
-          {isTrayDraft ? 'Save draft' : 'Add to draft pages'}
+          {isTrayDraft ? 'Save draft' : 'Save for later'}
         </button>
         <button
           type="button"
@@ -317,7 +311,7 @@ export function PrivateDraftReview({
           onClick={onDiscard}
           data-testid="draft-discard-button"
         >
-          {isTrayDraft ? 'Cancel' : 'Retake / Discard'}
+          {isTrayDraft ? 'Cancel' : 'Discard'}
         </button>
       </div>
       {waitingCount > 0 && (

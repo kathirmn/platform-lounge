@@ -1097,8 +1097,8 @@ export function useStudyRoomRtc({
       }
       if (roomModeRef.current !== 'study' || localFaceTrackRef.current) {
         pc.enableHangout();
-        pc.hangout.setFace(localFaceTrackRef.current, isMutedRef.current && !pushToTalkRef.current);
       }
+      pc.hangout.setFace(localFaceTrackRef.current, isMutedRef.current && !pushToTalkRef.current);
 
       return pc;
     },
@@ -1286,6 +1286,13 @@ export function useStudyRoomRtc({
    * with echoCancellation, noiseSuppression, and autoGainControl.
    * Falls back to `{ audio: true, video: false }` if a mobile browser rejects specific constraints.
    */
+  // Tell friends when this mic changes; without this they only hear about it on a camera change.
+  useEffect(() => {
+    for (const pc of connectionsRef.current.values()) {
+      pc.hangout.setFace(localFaceTrackRef.current, isMuted && !pushToTalkActive);
+    }
+  }, [isMuted, pushToTalkActive]);
+
   const toggleMic = useCallback(async () => {
     setMicError(null);
 

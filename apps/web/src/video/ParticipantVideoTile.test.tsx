@@ -30,12 +30,17 @@ describe('Phase 8A — ParticipantVideoTile', () => {
       />
     );
 
+    // Nothing sits on the video until the options are opened.
+    expect(queryByTestId('tile-pin-button')).toBeNull();
+    fireEvent.click(getByTestId('tile-options-button'));
     // PiP is hidden when no live video stream is active / PiP disabled in JSDOM.
     expect(queryByTestId('tile-pip-button')).toBeNull();
     expect(getByTestId('tile-hand-badge').textContent).toContain('Hand raised');
 
     fireEvent.click(getByTestId('tile-pin-button'));
     expect(onTogglePin).toHaveBeenCalledTimes(1);
+    expect(queryByTestId('tile-options-sheet')).toBeNull();
+    fireEvent.click(getByTestId('tile-options-button'));
 
     fireEvent.click(getByTestId('tile-hide-video-button'));
     expect(onToggleHideLocally).toHaveBeenCalledTimes(1);
@@ -74,6 +79,7 @@ describe('Phase 8A — ParticipantVideoTile', () => {
 
     expect(getByTestId('participant-video-tile').getAttribute('data-mirrored')).toBe('true');
 
+    fireEvent.click(getByTestId('tile-options-button'));
     fireEvent.click(getByTestId('tile-mirror-button'));
     expect(onToggleMirror).toHaveBeenCalledTimes(1);
 

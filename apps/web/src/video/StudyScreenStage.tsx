@@ -1,3 +1,6 @@
+import { Layers, Maximize, Maximize2, Minimize2, PictureInPicture2 } from 'lucide-react';
+import { canUseFullscreen } from './videoCapabilities';
+import { IconButton } from '../ui/kit';
 import { useEffect, useRef, useState } from 'react';
 import type { ScreenContentHint } from '../room/useStudyScreenShare';
 
@@ -91,26 +94,17 @@ export function StudyScreenStage({
   return (
     <section
       ref={containerRef}
-      className={`card study-screen-stage${expanded ? ' study-screen-stage-expanded' : ''}`}
+      className={`screen${expanded ? ' screen-expanded' : ''}`}
       data-testid="study-screen-stage"
     >
-      <div className="study-screen-header">
-        <div className="badge-row">
-          <span className="badge badge-info">SHARED SCREEN</span>
-          <strong>{isLocalPresenter ? 'You are sharing your screen' : `${presenterName} is sharing`}</strong>
-        </div>
+      <div className="screen-head">
+        <span className="live-tag">SHARED SCREEN</span>
+        <strong>{isLocalPresenter ? 'You are sharing your screen' : `${presenterName} is sharing`}</strong>
 
-        <div className="action-row" style={{ margin: 0 }}>
+        <div className="screen-tools">
           {hasDeckPages && activeTab === 'screen' && (
-            <button
-              type="button"
-              className="btn btn-compact btn-secondary"
-              onClick={() => onTabChange('deck')}
-            >
-              Back to Study Deck
-            </button>
+            <IconButton icon={Layers} label="Back to Study Deck" onClick={() => onTabChange('deck')} />
           )}
-
           {isLocalPresenter && (
             <select
               aria-label="Study screen quality"
@@ -123,37 +117,28 @@ export function StudyScreenStage({
               <option value="motion">Smooth video</option>
             </select>
           )}
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
+          <IconButton
+            icon={expanded ? Minimize2 : Maximize2}
+            label={expanded ? 'Standard size' : 'Pin / Expand'}
             onClick={() => setExpanded((v) => !v)}
             data-testid="study-screen-pin-button"
-          >
-            {expanded ? 'Standard size' : 'Pin / Expand'}
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            onClick={handleFullscreen}
-            disabled={typeof HTMLElement === 'undefined' || !containerRef.current?.requestFullscreen}
-            data-testid="study-screen-fullscreen-button"
-          >
-            Fullscreen
-          </button>
-
+          />
+          {canUseFullscreen() && (
+            <IconButton
+              icon={Maximize}
+              label="Fullscreen"
+              onClick={handleFullscreen}
+              data-testid="study-screen-fullscreen-button"
+            />
+          )}
           {canPip && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-compact"
+            <IconButton
+              icon={PictureInPicture2}
+              label="Picture in Picture"
               onClick={handlePip}
               data-testid="study-screen-pip-button"
-            >
-              PiP
-            </button>
+            />
           )}
-
           {isLocalPresenter && (
             <button
               type="button"
@@ -168,11 +153,11 @@ export function StudyScreenStage({
       </div>
 
       {activeTab === 'screen' && (
-        <div className="study-screen-viewport">
+        <div className="screen-view">
           {stream ? (
             <video
               ref={videoRef}
-              className="study-screen-video"
+             
               muted
               autoPlay
               playsInline

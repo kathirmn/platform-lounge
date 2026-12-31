@@ -151,7 +151,7 @@ test.describe('Phase 4A–4B: Shared Page Ink & Paired Phone Sketch Pad', () => 
       timeout: 20_000,
     });
     if ((classmatePage.viewportSize()?.width ?? 1280) < 1040) {
-      await classmatePage.getByTestId('toggle-side-rail').click();
+      await classmatePage.getByRole('button', { name: 'Close inspector' }).click();
     }
 
     // 3. Owner shares an approved page -> both default immediately into live shared ink.
@@ -303,6 +303,7 @@ test.describe('Phase 4A–4B: Shared Page Ink & Paired Phone Sketch Pad', () => 
     expect(Math.abs(rotatedPt.y - 0.5)).toBeLessThan(0.04);
 
     // 6. Retake / publish a new page revision -> resets strokes cleanly to 0 on rev 2.
+    await ownerPage.getByTestId('deck-page-options').click();
     await ownerPage.getByTestId('deck-retake-button').click();
     await uploadAndSharePage(ownerPage, {
       name: 'ink-page-2.png',

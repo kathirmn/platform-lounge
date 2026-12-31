@@ -1,4 +1,3 @@
-import { ModeIcon } from '../profile/Profile';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   SquadStore,
@@ -8,6 +7,27 @@ import {
   type SocialKind,
 } from '@platform-lounge/protocol';
 import { watchScreen, type Route, type StudyPeerConnection } from '@platform-lounge/rtc';
+import {
+  AudioLines,
+  BookOpen,
+  Check,
+  Clapperboard,
+  Copy,
+  Lock,
+  Maximize2,
+  Mic,
+  MicOff,
+  MonitorUp,
+  MonitorX,
+  PhoneOff,
+  Settings,
+  Sparkles,
+  SwitchCamera,
+  UserPlus,
+  Video,
+  VideoOff,
+} from 'lucide-react';
+import { Avatar, IconButton, Row, RowGroup, SelectRow, Sheet } from '../ui/kit';
 import { ParticipantVideoTile } from '../video/ParticipantVideoTile';
 import {
   CALL_VIDEO_FILTERS,
@@ -132,25 +152,24 @@ export function VideoCallWorkspace({
   const [pipCorner, setPipCorner] = useState<PipCorner>(() => window.innerWidth < 768 ? 'top-right' : 'bottom-right');
   const [pipMinimized, setPipMinimized] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const optionsButton = useRef<HTMLButtonElement>(null);
+  const [copied, setCopied] = useState<'code' | 'invite' | null>(null);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const dragPosRef = useRef<{ x: number; y: number } | null>(null);
   const dragOffsetRef = useRef<{ dx: number; dy: number; width: number; height: number } | null>(
     null
   );
 
+  useEffect(() => {
+    if (!copied) return;
+    const id = window.setTimeout(() => setCopied(null), 2000);
+    return () => window.clearTimeout(id);
+  }, [copied]);
+
   const cyclePipCorner = useCallback(() => {
     const order: readonly PipCorner[] = ['bottom-right', 'bottom-left', 'top-left', 'top-right'];
     setPipCorner((prev) => order[(order.indexOf(prev) + 1) % order.length]!);
   }, []);
-
-  useEffect(() => {
-    if (!optionsOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOptionsOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [optionsOpen]);
 
   // Auto-hide controls after 4s of inactivity when video is active.
   const [lastActivityAt, setLastActivityAt] = useState(() => Date.now());
@@ -287,6 +306,12 @@ export function VideoCallWorkspace({
     idleMs: nowTick - lastActivityAt,
   });
 
+  // Keep the controls up for keyboard users only; a tapped button also keeps focus.
+  const onControlsFocus = (e: React.FocusEvent) => {
+    if ((e.target as HTMLElement).matches(':focus-visible')) setFocusInsideControls(true);
+    markActivity();
+  };
+
   const markActivity = () => {
     setLastActivityAt(Date.now());
   };
@@ -397,30 +422,40 @@ export function VideoCallWorkspace({
       {/* Single top status pill inside safe insets */}
       <header
         className={`call-glass-top${controlsHidden && !optionsOpen ? ' call-controls-hidden' : ''}`}
-        onFocusCapture={() => {
-          setFocusInsideControls(true);
-          markActivity();
-        }}
+        onFocusCapture={onControlsFocus}
         onBlurCapture={() => setFocusInsideControls(false)}
         data-testid="call-glass-header"
       >
-        <div className="call-status-pill">
+        <div className="call-pill">
           <button
             type="button"
-            className="call-pill-btn"
-            aria-label="Copy room code"
-            onClick={() => void navigator.clipboard?.writeText(roomCode).catch(() => undefined)}
+            className="call-code"
+            aria-label={`Copy room code ${roomCode}`}
+            title="Copy room code"
+            onClick={() =>
+              void navigator.clipboard
+                ?.writeText(roomCode)
+                .then(() => setCopied('code'))
+                .catch(() => undefined)
+            }
             data-testid="copy-code-button"
           >
-            <span className="room-code" data-testid="live-room-code">{roomCode}</span>
+            <span data-testid="live-room-code">{roomCode}</span>
+            {copied === 'code' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
           </button>
-          <span className="call-duration-pill" data-testid="call-duration">
+          <span className="call-time" data-testid="call-duration">
             {formatCallDuration(elapsedMs)}
           </span>
-          {roomLocked && <span className="badge badge-warning" data-testid="room-locked-badge">Locked</span>}
+          {roomLocked && (
+            <span className="call-flag" data-testid="room-locked-badge">
+              <Lock aria-hidden="true" />
+              <span className="sr-only">Locked</span>
+            </span>
+          )}
           {audioOnly && (
-            <span className="badge badge-neutral" data-testid="call-audio-only-badge">
-              Audio-only
+            <span className="call-flag" data-testid="call-audio-only-badge">
+              <AudioLines aria-hidden="true" />
+              Audio only
             </span>
           )}
         </div>
@@ -429,9 +464,7 @@ export function VideoCallWorkspace({
       {/* Screen share stage if active */}
       {presenter && featuredRemoteScreen && (
         <div className="call-screen-banner" data-testid="call-screen-stage">
-          <span className="badge badge-live" style={{ marginBottom: '0.4rem' }}>
-            SHARING SCREEN
-          </span>
+          <span className="live-tag">SHARING SCREEN</span>
           <ScreenPlayback stream={featuredRemoteScreen} />
           {featuredTabAudio && <ScreenPlayback stream={featuredTabAudio} audio />}
         </div>
@@ -490,59 +523,42 @@ export function VideoCallWorkspace({
               onPointerCancel={handlePipPointerUp}
             >
               {pipMinimized ? (
-                <>
-                  <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>You</span>
-                  <button
-                    type="button"
-                    className="tile-ctrl-btn"
-                    onClick={() => setPipMinimized(false)}
-                    data-testid="call-pip-minimize"
-                  >
-                    Expand
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="call-pip-restore"
+                  aria-label="Show my video"
+                  title="Show my video"
+                  onClick={() => setPipMinimized(false)}
+                  data-testid="call-pip-minimize"
+                >
+                  <Avatar name={selfPeer.nickname} speaking={Boolean(speakingByPeer[selfPeer.peerId])} />
+                </button>
               ) : (
-                <div>
-                  <ParticipantVideoTile
-                    peerId={selfPeer.peerId}
-                    nickname={selfPeer.nickname}
-                    isSelf
-                    stream={audioOnly ? null : localFaceStream}
-                    muted={effectiveMuted}
-                    speaking={Boolean(speakingByPeer[selfPeer.peerId])}
-                    handRaised={Boolean(raisedHands[selfPeer.peerId])}
-                    isPinned={false}
-                    isHiddenLocally={audioOnly}
-                    mirrored={selfMirrored}
-                    videoFilterCss={filterCss}
-                    canFlipCamera={canFlipCamera}
-                    cameraActive={faceCameraActive}
-                    compact
-                    testId="call-self-tile"
-                    onToggleMirror={onToggleMirror}
-                    onFlipCamera={onFlipCamera}
-                    onToggleCamera={onToggleCamera}
-                  />
-                  <div className="call-pip-actions">
-                    <button
-                      type="button"
-                      className="tile-ctrl-btn"
-                      onClick={cyclePipCorner}
-                      aria-label="Move self-view"
-                      data-testid="call-pip-move"
-                    >
-                      Move
-                    </button>
-                    <button
-                      type="button"
-                      className="tile-ctrl-btn"
-                      onClick={() => setPipMinimized(true)}
-                      data-testid="call-pip-minimize"
-                    >
-                      Minimize
-                    </button>
-                  </div>
-                </div>
+                <ParticipantVideoTile
+                  peerId={selfPeer.peerId}
+                  nickname={selfPeer.nickname}
+                  isSelf
+                  stream={audioOnly ? null : localFaceStream}
+                  muted={effectiveMuted}
+                  speaking={Boolean(speakingByPeer[selfPeer.peerId])}
+                  handRaised={Boolean(raisedHands[selfPeer.peerId])}
+                  isPinned={false}
+                  isHiddenLocally={audioOnly}
+                  mirrored={selfMirrored}
+                  videoFilterCss={filterCss}
+                  canFlipCamera={canFlipCamera}
+                  cameraActive={faceCameraActive}
+                  compact
+                  testId="call-self-tile"
+                  onToggleMirror={onToggleMirror}
+                  onFlipCamera={onFlipCamera}
+                  onToggleCamera={onToggleCamera}
+                  cameras={videoInputDevices}
+                  selectedCameraId={selectedCameraId}
+                  onSelectCamera={onSelectCamera}
+                  onMove={cyclePipCorner}
+                  onMinimize={() => setPipMinimized(true)}
+                />
               )}
             </div>
           )}
@@ -597,11 +613,34 @@ export function VideoCallWorkspace({
                 onToggleMirror={isSelf ? onToggleMirror : undefined}
                 onFlipCamera={isSelf ? onFlipCamera : undefined}
                 onToggleCamera={isSelf ? onToggleCamera : undefined}
+                cameras={videoInputDevices}
+                selectedCameraId={selectedCameraId}
+                onSelectCamera={isSelf ? onSelectCamera : undefined}
                 onVolumeChange={!isSelf ? (vol) => onPeerVolumeChange(peer.peerId, vol) : undefined}
                 onToggleLocalMute={!isSelf ? () => onPeerLocalMuteToggle(peer.peerId) : undefined}
               />
             );
           })}
+        </div>
+      )}
+
+      {remotePeers.length === 0 && (
+        <div className={faceCameraActive ? 'call-waiting call-waiting-low' : 'call-waiting'}>
+          <strong>Waiting for others</strong>
+          <span>Share the link and they can join from any browser.</span>
+          {hasInviteUrl && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                onCopyInvite();
+                setCopied('invite');
+              }}
+            >
+              {copied === 'invite' ? <Check aria-hidden="true" /> : <UserPlus aria-hidden="true" />}
+              {copied === 'invite' ? 'Link copied' : 'Copy invite link'}
+            </button>
+          )}
         </div>
       )}
 
@@ -615,240 +654,186 @@ export function VideoCallWorkspace({
       </div>
 
       {(faceCameraError || screenNotice) && (
-        <div
-          className="feedback feedback-error call-inline-error"
-          role="alert"
-        >
+        <div className="feedback feedback-error call-inline-error" role="alert">
           {faceCameraError || screenNotice}
         </div>
       )}
 
-      {/* Accessible Call Options Popover (filters, devices, reactions, invite, mode switch) */}
       {optionsOpen && (
-        <div
-          className="call-options-popover"
-          role="dialog"
-          aria-label="Call options"
-          data-testid="call-options-popover"
+        <Sheet
+          title="Call options"
+          anchor={optionsButton}
+          onClose={() => setOptionsOpen(false)}
+          testId="call-options-popover"
         >
-          <div className="call-popover-header">
-            <strong>Call options</strong>
-            <button
-              type="button"
-              className="call-glass-btn"
-              onClick={() => setOptionsOpen(false)}
-              aria-label="Close call options"
-            >
-              ×
-            </button>
+          <div className="reaction-row" role="group" aria-label="Live reactions">
+            {reactions.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                className="reaction"
+                disabled={!connected}
+                onClick={() => sendReaction(emoji)}
+                data-testid={`call-reaction-${emoji}`}
+              >
+                {emoji}
+              </button>
+            ))}
           </div>
 
-          <div className="call-popover-section">
-            <span className="call-popover-label">Reactions</span>
-            <div className="call-reaction-bar" aria-label="Live reactions">
-              {reactions.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  className="call-reaction-btn"
-                  disabled={!connected}
-                  onClick={() => sendReaction(emoji)}
-                  data-testid={`call-reaction-${emoji}`}
-                >
-                  {emoji}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="call-popover-row">
-            <button
-              type="button"
-              className="call-glass-btn"
+          <RowGroup label="Picture">
+            <Row
+              icon={Maximize2}
+              label="Fill the screen"
+              on={fitMode === 'cover'}
               onClick={() => setFitMode((prev) => (prev === 'cover' ? 'contain' : 'cover'))}
               data-testid="call-fit-toggle"
-            >
-              {fitMode === 'cover' ? 'Fit: Fill' : 'Fit: Contain'}
-            </button>
-            <button
-              type="button"
-              className={`call-glass-btn${audioOnly ? ' active' : ''}`}
-              aria-pressed={audioOnly}
+            />
+            <Row
+              icon={AudioLines}
+              label="Audio only"
+              on={audioOnly}
               onClick={handleToggleAudioOnly}
               data-testid="call-audio-only-toggle"
-            >
-              {audioOnly ? 'Audio-only: On' : 'Audio-only'}
-            </button>
-          </div>
-
-          <div className="call-popover-row">
-            <select
-              className="call-glass-select"
-              aria-label="Video filter"
+            />
+            <SelectRow
+              icon={Sparkles}
+              label="Video filter"
               value={videoFilter}
-              onChange={(e) => setVideoFilter(e.target.value as CallVideoFilterId)}
-              data-testid="call-filter-select"
-            >
-              {CALL_VIDEO_FILTERS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  Filter: {preset.label}
-                </option>
-              ))}
-            </select>
-            {faceCameraActive && videoInputDevices.length > 0 && (
-              <select
-                className="call-glass-select"
-                aria-label="Camera device"
+              options={CALL_VIDEO_FILTERS.map((f) => ({ value: f.id, label: f.label }))}
+              onChange={(id) => setVideoFilter(id as CallVideoFilterId)}
+              testId="call-filter-select"
+            />
+            {faceCameraActive && videoInputDevices.length > 1 && (
+              <SelectRow
+                icon={Video}
+                label="Camera device"
                 value={selectedCameraId}
-                onChange={(e) => onSelectCamera(e.target.value)}
-                data-testid="call-camera-device-select"
-              >
-                {videoInputDevices.map((dev) => (
-                  <option key={dev.deviceId} value={dev.deviceId}>
-                    {dev.label}
-                  </option>
-                ))}
-              </select>
+                options={videoInputDevices.map((d) => ({ value: d.deviceId, label: d.label }))}
+                onChange={onSelectCamera}
+                testId="call-camera-device-select"
+              />
             )}
-          </div>
+          </RowGroup>
 
-          <div className="call-popover-row">
-            {hasInviteUrl && (
-              <button
-                type="button"
-                className="call-glass-btn"
-                onClick={() => {
-                  onCopyInvite();
-                  setOptionsOpen(false);
-                }}
-                data-testid="call-copy-invite"
-              >
-                Copy invite
-              </button>
-            )}
-            {isHost && (
-              <>
-                <button
-                  type="button"
-                  className="call-glass-btn"
+          {(hasInviteUrl || isHost) && (
+            <RowGroup label="Room">
+              {hasInviteUrl && (
+                <Row
+                  icon={copied === 'invite' ? Check : UserPlus}
+                  label={copied === 'invite' ? 'Link copied' : 'Copy invite link'}
+                  onClick={() => {
+                    onCopyInvite();
+                    setCopied('invite');
+                  }}
+                  data-testid="call-copy-invite"
+                />
+              )}
+              {isHost && (
+                <Row
+                  icon={Lock}
+                  label="Lock room"
+                  on={roomLocked}
                   disabled={!connected}
                   onClick={onToggleLock}
                   data-testid="room-lock-toggle"
-                >
-                  {roomLocked ? 'Unlock room' : 'Lock room'}
-                </button>
-                <button
-                  type="button"
-                  className="call-glass-btn"
-                  disabled={!connected}
-                  onClick={() => {
-                    setOptionsOpen(false);
-                    onSwitchMode('study');
-                  }}
-                  data-testid="call-switch-study"
-                >
-                  StudyLounge
-                </button>
-                <button
-                  type="button"
-                  className="call-glass-btn"
-                  disabled={!connected}
-                  onClick={() => {
-                    setOptionsOpen(false);
-                    onSwitchMode('hangout');
-                  }}
-                  data-testid="call-switch-hangout"
-                >
-                  Hangout
-                </button>
-              </>
-            )}
-          </div>
-        </div>
+                />
+              )}
+            </RowGroup>
+          )}
+
+          {isHost && (
+            <RowGroup label="Move everyone to">
+              <Row
+                icon={BookOpen}
+                label="Move to Study"
+                disabled={!connected}
+                onClick={() => {
+                  setOptionsOpen(false);
+                  onSwitchMode('study');
+                }}
+                data-testid="call-switch-study"
+              />
+              <Row
+                icon={Clapperboard}
+                label="Move to Hangout"
+                disabled={!connected}
+                onClick={() => {
+                  setOptionsOpen(false);
+                  onSwitchMode('hangout');
+                }}
+                data-testid="call-switch-hangout"
+              />
+            </RowGroup>
+          )}
+        </Sheet>
       )}
 
-      {/* Single-row floating translucent bottom control capsule */}
       <nav
         aria-label="Call controls"
-        className={`call-glass-bottom${controlsHidden && !optionsOpen ? ' call-controls-hidden' : ''}`}
-        onFocusCapture={() => {
-          setFocusInsideControls(true);
-          markActivity();
-        }}
+        className={`dock call-dock${controlsHidden && !optionsOpen ? ' call-controls-hidden' : ''}`}
+        onFocusCapture={onControlsFocus}
         onBlurCapture={() => setFocusInsideControls(false)}
         data-testid="call-glass-controls"
       >
-        <button
-          type="button"
-          className={`call-glass-btn${!effectiveMuted ? ' active' : ''}`}
-          aria-label={effectiveMuted ? 'Unmute microphone' : 'Mute microphone'}
+        <IconButton
+          icon={effectiveMuted ? MicOff : Mic}
+          size="lg"
+          tone={effectiveMuted ? 'off' : 'plain'}
+          label={effectiveMuted ? 'Unmute microphone' : 'Mute microphone'}
           aria-pressed={!effectiveMuted}
           onClick={onToggleMic}
           data-testid="call-mic-button"
-        >
-          <ModeIcon path="M9 5a3 3 0 016 0v6a3 3 0 01-6 0z M5 10a7 7 0 0014 0M12 17v5" />
-          <span className="call-btn-label">{effectiveMuted ? 'Unmute' : 'Mute'}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`call-glass-btn${faceCameraActive ? ' active' : ''}`}
-          aria-label={faceCameraActive ? 'Turn camera off' : 'Turn camera on'}
+        />
+        <IconButton
+          icon={faceCameraActive ? Video : VideoOff}
+          size="lg"
+          tone={faceCameraActive ? 'plain' : 'off'}
+          label={faceCameraActive ? 'Turn camera off' : 'Turn camera on'}
           aria-pressed={faceCameraActive}
           disabled={faceCameraBusy || audioOnly}
           onClick={onToggleCamera}
           data-testid="call-camera-button"
-        >
-          <ModeIcon path="M2 6h13v12H2z M15 10l6-3v10l-6-3" />
-          <span className="call-btn-label">{faceCameraActive ? 'Cam off' : 'Camera'}</span>
-        </button>
-
-        <button
-          type="button"
-          className="call-glass-btn"
-          aria-label="Flip camera"
-          disabled={!canFlipCamera || !faceCameraActive}
-          onClick={onFlipCamera}
-          data-testid="call-flip-camera-button"
-        >
-          <ModeIcon path="M3 10a9 9 0 0116-4l2 3m0-6v6h-6M21 14A9 9 0 015 18l-2-3m0 6v-6h6" />
-          <span className="call-btn-label">Flip</span>
-        </button>
-
+        />
+        {canFlipCamera && (
+          <IconButton
+            icon={SwitchCamera}
+            size="lg"
+            label="Flip camera"
+            disabled={!faceCameraActive}
+            onClick={onFlipCamera}
+            data-testid="call-flip-camera-button"
+          />
+        )}
         {canShareScreen && (
-          <button
-            type="button"
-            className={`call-glass-btn call-share-desktop${screenStream ? ' active' : ''}`}
+          <IconButton
+            icon={screenStream ? MonitorX : MonitorUp}
+            size="lg"
+            tone={screenStream ? 'on' : 'plain'}
+            label={screenStream ? 'Stop sharing' : 'Share screen'}
             disabled={!screenStream && (Boolean(presenter) || !connected)}
             onClick={() => (screenStream ? stopScreenShare(true) : void startScreenShare())}
             data-testid="call-screen-share-button"
-          >
-            <span className="call-btn-label">{screenStream ? 'Stop share' : 'Share'}</span>
-          </button>
+          />
         )}
-
-        <button
-          type="button"
-          className={`call-glass-btn${optionsOpen ? ' active' : ''}`}
-          aria-label="Call options"
+        <IconButton
+          icon={Settings}
+          size="lg"
+          label="Call options"
+          aria-haspopup="dialog"
           aria-expanded={optionsOpen}
+          buttonRef={optionsButton}
           onClick={() => setOptionsOpen((v) => !v)}
           data-testid="call-more-button"
-        >
-          <span>⋯</span>
-          <span className="call-btn-label">More</span>
-        </button>
-
-        <button
-          type="button"
-          className="call-glass-btn call-end-btn"
-          aria-label="End call"
+        />
+        <IconButton
+          icon={PhoneOff}
+          size="lg"
+          tone="danger"
+          label="End call"
           onClick={onLeaveRoom}
           data-testid="call-end-button"
-        >
-          <ModeIcon path="M2 14q10-10 20 0l-3 4-4-3 1-2q-4-2-8 0l1 2-4 3z" />
-          <span className="call-btn-label">End</span>
-        </button>
+        />
       </nav>
     </section>
   );

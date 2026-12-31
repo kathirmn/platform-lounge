@@ -1,3 +1,5 @@
+import { Camera, ImagePlus, Images, NotebookPen, X } from 'lucide-react';
+import { IconButton } from '../ui/kit';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderApprovedDerivative, sanitizeAndNormalizeImage } from '@platform-lounge/camera';
 import { MAX_DECK_PAGES } from '@platform-lounge/ink';
@@ -370,7 +372,7 @@ export function RoomMediaPanel({
   }, [outboundTransfers]);
 
   return (
-    <div className="study-deck-workspace" data-testid="study-deck-workspace">
+    <div className="deck" data-testid="study-deck-workspace">
       <input
         ref={fileInputRef}
         type="file"
@@ -453,7 +455,8 @@ export function RoomMediaPanel({
       )}
 
       {activeSharedPage ? (
-        <div className="study-canvas-shell">
+        <div className="deck-active">
+          <div className="deck-canvas">
           <StudyCanvas
             page={activeSharedPage.meta}
             imageUrl={activeSharedPage.objectUrl}
@@ -482,66 +485,11 @@ export function RoomMediaPanel({
             onPointerMove={onPointerMove}
             onPointerClear={onPointerClear}
           />
-
-          <div className="study-stage-footer">
-            {deck.length > 0 && (
-              <DeckStrip
-                pages={deck}
-                viewedPageId={viewedPageId}
-                presenterPageId={isHost ? null : presenterPageId}
-                retakePageId={drafts.retake?.kind === 'page' ? drafts.retake.pageId : null}
-                transfers={outboundTransfers}
-                onSelect={onSelectPage}
-                onRetake={(pageId) =>
-                  onDraftsChange((prev) => ({ ...prev, retake: { kind: 'page', pageId } }))
-                }
-                onMove={onMovePage}
-                onRemove={onRemovePage}
-                onCloseDeck={onCloseDeck}
-                onRequestMissing={onRequestMissingPage}
-              />
-            )}
-
-            <div className="study-stage-footer-actions">
-              <button
-                type="button"
-                className={`btn btn-compact ${notesOpen || blindRound ? 'btn-primary' : 'btn-secondary'}`}
-                aria-expanded={notesOpen}
-                onClick={() => setNotesOpen((v) => !v)}
-                data-testid="toggle-blind-notes-button"
-              >
-                {blindRound ? 'Blind Pin active' : notesOpen ? 'Hide Blind Pin & Notes' : 'Blind Pin & Notes'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-compact"
-                onClick={() => setSinglePhoneOpen(true)}
-                data-testid="use-this-phone-button"
-              >
-                Use this phone
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-compact"
-                onClick={() => fileInputRef.current?.click()}
-                data-testid="pick-page-button"
-              >
-                Choose photos
-              </button>
-            </div>
-          </div>
-
           {notesOpen && (
-            <div className="study-contextual-sheet" data-testid="study-notes-sheet">
-              <div className="study-contextual-sheet-header">
+            <div className="notes" data-testid="study-notes-sheet">
+              <div className="notes-head">
                 <strong>Blind Pin &amp; Revision Notes</strong>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  onClick={() => setNotesOpen(false)}
-                >
-                  Close
-                </button>
+                <IconButton icon={X} size="sm" label="Close" onClick={() => setNotesOpen(false)} />
               </div>
               <BlindPinPanel
                 isHost={isHost}
@@ -560,22 +508,69 @@ export function RoomMediaPanel({
               />
             </div>
           )}
+          </div>
+
+          <div className="deck-foot">
+            {deck.length > 0 && (
+              <DeckStrip
+                pages={deck}
+                viewedPageId={viewedPageId}
+                presenterPageId={isHost ? null : presenterPageId}
+                retakePageId={drafts.retake?.kind === 'page' ? drafts.retake.pageId : null}
+                transfers={outboundTransfers}
+                onSelect={onSelectPage}
+                onRetake={(pageId) =>
+                  onDraftsChange((prev) => ({ ...prev, retake: { kind: 'page', pageId } }))
+                }
+                onMove={onMovePage}
+                onRemove={onRemovePage}
+                onCloseDeck={onCloseDeck}
+                onRequestMissing={onRequestMissingPage}
+              />
+            )}
+
+            <div className="stage-tools">
+              <IconButton
+                icon={NotebookPen}
+                tone={notesOpen || blindRound ? 'on' : 'plain'}
+                label={blindRound ? 'Blind Pin active' : notesOpen ? 'Hide Blind Pin & Notes' : 'Blind Pin & Notes'}
+                aria-expanded={notesOpen}
+                onClick={() => setNotesOpen((v) => !v)}
+                data-testid="toggle-blind-notes-button"
+              />
+              <IconButton
+                icon={Camera}
+                label="Take a photo"
+                onClick={() => setSinglePhoneOpen(true)}
+                data-testid="use-this-phone-button"
+              />
+              <IconButton
+                icon={ImagePlus}
+                label="Choose photos"
+                onClick={() => fileInputRef.current?.click()}
+                data-testid="pick-page-button"
+              />
+            </div>
+          </div>
+
         </div>
       ) : (
-        <div className="study-empty-stage" data-testid="study-empty-stage">
-          <div className="study-empty-card">
-            <h2>Shared Study Deck</h2>
-            <p className="muted-text">
-              Add up to {MAX_DECK_PAGES} photos from this device or pair your phone camera. Every
-              photo stays private until you review and share it with classmates.
+        <div className="empty-stage" data-testid="study-empty-stage">
+          <div className="empty">
+            <Images aria-hidden="true" />
+            <h2>Share a page to study together</h2>
+            <p>
+              Add up to {MAX_DECK_PAGES} photos of your notes. Nobody sees them until you review and
+              share.
             </p>
-            <div className="action-row" style={{ justifyContent: 'center' }}>
+            <div className="empty-actions">
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={() => fileInputRef.current?.click()}
                 data-testid="pick-page-button"
               >
+                <ImagePlus aria-hidden="true" />
                 Choose photos
               </button>
               <button
@@ -584,7 +579,8 @@ export function RoomMediaPanel({
                 onClick={() => setSinglePhoneOpen(true)}
                 data-testid="use-this-phone-button"
               >
-                Use this phone
+                <Camera aria-hidden="true" />
+                Take a photo
               </button>
             </div>
           </div>

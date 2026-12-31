@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import {
+import { closePhoneInspector,
   clickStudyUtilityAction,
   makeTestPngBuffer,
   openStudyInspector,
@@ -100,8 +100,8 @@ test('Phase 9B shell geometry, exclusive scenes, frame continuity, PrivateTime m
       await p.getByTestId('profile-button').click();
       await p.getByTestId('profile-display-name').fill('Guest' + width);
       for (const [theme, color] of [
-        ['Light', 'rgb(250, 250, 250)'],
-        ['Dark', 'rgb(9, 9, 11)'],
+        ['Light', 'rgb(242, 242, 247)'],
+        ['Dark', 'rgb(0, 0, 0)'],
       ] as const) {
         await p.getByRole('button', { name: theme, exact: true }).click();
         await expect(p.locator('body')).toHaveCSS('background-color', color);
@@ -145,6 +145,7 @@ test('Phase 9B shell geometry, exclusive scenes, frame continuity, PrivateTime m
         timeout: 20_000,
       });
       await assertBoundedRoomGeometry(p);
+      await closePhoneInspector(p);
       await p.getByTestId('mic-toggle-button').click();
       await p.getByTestId('dock-camera-button').click();
     }

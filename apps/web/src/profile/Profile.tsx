@@ -1,3 +1,5 @@
+import { MicOff, Trash2, VideoOff, X } from 'lucide-react';
+import { IconButton, Row, RowGroup } from '../ui/kit';
 import { useRef, useState } from 'react';
 import { getStudyVault } from '../vault/db';
 import type { ThemePreference } from '../theme/useTheme';
@@ -16,23 +18,26 @@ export function Profile({ name, save, theme, choose, reset }: {
       {name.trim()[0]?.toUpperCase() || 'P'}
     </button>
     <dialog ref={dialog} className="settings" aria-labelledby="settings-title" data-testid="profile-settings">
-      <div className="panel-header"><h2 id="settings-title">Profile Settings</h2>
-        <button className="btn btn-secondary" aria-label="Close settings" onClick={() => dialog.current?.close()}>×</button></div>
+      <div className="settings-head"><h2 id="settings-title">Settings</h2>
+        <IconButton icon={X} size="sm" label="Close settings" onClick={() => dialog.current?.close()}/></div>
       <form onSubmit={e => { e.preventDefault(); save(identity(draft)); dialog.current?.close(); }}>
-        <label>Display name<input className="text-input" maxLength={32} data-testid="profile-display-name"
+        <label className="field-label">Your name<input placeholder="Shown to people you call" className="text-input" maxLength={32} data-testid="profile-display-name"
           value={draft} onChange={e => setDraft(e.target.value)}/></label>
-        <p>Theme</p>
+        <p className="field-label">Appearance</p>
         <div className="segments">{(['system','dark','light'] as const).map(t =>
           <button key={t} type="button" aria-pressed={theme === t} onClick={() => choose(t)}>{t[0]!.toUpperCase()+t.slice(1)}</button>)}</div>
-        <h3>Privacy defaults</h3>
-        <p>✓ Always join muted</p><p>✓ Camera off on entry</p>
-        <button className="btn btn-primary" data-testid="profile-save">Save changes</button>
+        <p className="field-label">When you join a room</p>
+        <RowGroup>
+          <div className="row"><MicOff aria-hidden="true"/><span className="row-label">Microphone</span><span className="row-value">Always muted</span></div>
+          <div className="row"><VideoOff aria-hidden="true"/><span className="row-label">Camera</span><span className="row-value">Always off</span></div>
+        </RowGroup>
+        <button className="btn btn-primary" data-testid="profile-save">Save</button>
       </form>
-      <button className="btn erase" onClick={async () => {
+      <RowGroup><Row icon={Trash2} danger label="Delete all saved decks" aria-label="Wipe all local vault data" onClick={async () => {
         if (!window.confirm('Permanently delete all saved decks on this device?')) return;
         try { await getStudyVault().wipeAll(); reset(); setMessage('Local vault cleared.'); }
         catch { setMessage('Could not clear the vault. Try again.'); }
-      }}>Wipe all local vault data</button>
+      }}/></RowGroup>
       <p role="status">{message}</p>
     </dialog>
   </>;

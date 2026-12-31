@@ -22,6 +22,7 @@ interface Props {
   readonly activeTab: HangoutDrawerTab;
   readonly drawerOpen: boolean;
   readonly onSelectTab: (tab: HangoutDrawerTab) => void;
+  readonly onCloseDrawer: () => void;
   readonly claim: (active: boolean) => boolean;
 }
 
@@ -38,6 +39,7 @@ export function HangoutWorkspace({
   activeTab,
   drawerOpen,
   onSelectTab,
+  onCloseDrawer,
   claim,
   connected,
 }: Props) {
@@ -247,6 +249,7 @@ export function HangoutWorkspace({
           activeTab={activeTab}
           drawerOpen={drawerOpen}
           onSelectTab={onSelectTab}
+          onCloseDrawer={onCloseDrawer}
         />
       </Suspense>
     </section>

@@ -78,7 +78,7 @@ export function BlindPinPanel({
       data-testid="blind-pin-panel"
     >
       <div className="panel-header">
-        <h3 id="blind-pin-heading" className="section-title">
+        <h3 id="blind-pin-heading" className="sr-only">
           Blind Pin &amp; Revision Notes
         </h3>
         <div className="canvas-meta-badges">

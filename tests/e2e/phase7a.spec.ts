@@ -121,7 +121,7 @@ test('private three-person lounge, watch-along and return to Study', async ({ br
       await expect(p.getByTestId('connection-status')).toHaveText('Connected', { timeout: 15000 });
       await expect(p.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');
       expect(await p.evaluate(() => window.squad.calls)).toBe(0);
-      await expect(p.locator('.study-video-strip video')).toHaveCount(0);
+      await expect(p.locator('.strip video')).toHaveCount(0);
     }
 
     await host.getByTestId('mic-toggle-button').click();
@@ -133,7 +133,7 @@ test('private three-person lounge, watch-along and return to Study', async ({ br
         .poll(
           () =>
             p
-              .locator('.study-video-strip video')
+              .locator('.strip video')
               .evaluateAll(
                 (nodes) =>
                   nodes.filter((v) => v instanceof HTMLVideoElement && v.videoWidth && v.currentTime > 0.2)
@@ -149,9 +149,9 @@ test('private three-person lounge, watch-along and return to Study', async ({ br
     expect(await third.evaluate(() => window.squad.calls)).toBe(0);
 
     await guest.getByTestId('dock-camera-button').click();
-    for (const p of pages) await expect(p.locator('.study-video-strip video')).toHaveCount(1);
+    for (const p of pages) await expect(p.locator('.strip video')).toHaveCount(1);
     await guest.getByTestId('dock-camera-button').click();
-    for (const p of pages) await expect(p.locator('.study-video-strip video')).toHaveCount(2);
+    for (const p of pages) await expect(p.locator('.strip video')).toHaveCount(2);
 
     for (const action of ['button', 'native', 'switch']) {
       await startHangoutScreenShare(host);
@@ -216,6 +216,8 @@ test('private three-person lounge, watch-along and return to Study', async ({ br
     await expect(host.getByRole('log')).toBeEmpty();
     await startHangoutScreenShare(host);
     await expect(third.getByText('SHARING SCREEN')).toBeVisible({ timeout: 15000 });
+    // On a phone the chat is a sheet over the dock.
+    await third.getByRole('button', { name: 'Close panel' }).click();
     for (const p of pages) {
       await p.getByTestId('leave-room-button').click();
       await expect

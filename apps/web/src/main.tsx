@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { registerOfflineServiceWorker } from './pwa/registerSw';
 import './styles.css';
+import './apple.css';
 
 registerOfflineServiceWorker();
 

@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { Check, ChevronDown, ChevronUp, UserPlus } from 'lucide-react';
 import type { PeerInfo } from '@platform-lounge/protocol';
 import type { Route } from '@platform-lounge/rtc';
+import { Avatar } from '../ui/kit';
 import { ParticipantVideoTile } from './ParticipantVideoTile';
 
 export interface StudyVideoStripProps {
@@ -9,7 +11,6 @@ export interface StudyVideoStripProps {
   readonly peers: readonly PeerInfo[];
   readonly localFaceStream: MediaStream | null;
   readonly faceCameraActive: boolean;
-  readonly faceCameraBusy: boolean;
   readonly faceCameraError: string | null;
   readonly selfMirrored: boolean;
   readonly canFlipCamera: boolean;
@@ -24,6 +25,8 @@ export interface StudyVideoStripProps {
   readonly routes: Readonly<Record<string, Route>>;
   readonly peerVolumes: Readonly<Record<string, number>>;
   readonly peerLocalMuted: Readonly<Record<string, boolean>>;
+  readonly inviteCopied?: boolean;
+  readonly onInvite?: () => void;
   readonly onToggleCamera: () => void;
   readonly onFlipCamera: () => void;
   readonly onToggleMirror: () => void;
@@ -38,7 +41,6 @@ export function StudyVideoStrip({
   peers,
   localFaceStream,
   faceCameraActive,
-  faceCameraBusy,
   faceCameraError,
   selfMirrored,
   canFlipCamera,
@@ -53,6 +55,8 @@ export function StudyVideoStrip({
   routes,
   peerVolumes,
   peerLocalMuted,
+  inviteCopied = false,
+  onInvite,
   onToggleCamera,
   onFlipCamera,
   onToggleMirror,
@@ -75,75 +79,15 @@ export function StudyVideoStrip({
     ? [...peers].sort((a, b) => (a.peerId === activePinned ? -1 : b.peerId === activePinned ? 1 : 0))
     : peers;
 
+  const alone = peers.length === 1;
+  const names = peers.map((p) => (p.peerId === activePeerId ? 'You' : p.nickname)).join(', ');
+
   return (
     <section
-      className="study-video-strip"
+      className={`strip${stripVisible ? '' : ' strip-collapsed'}`}
       aria-label="Participant videos"
       data-testid="study-video-strip"
     >
-      <div className="study-video-strip-bar">
-        <div className="action-row">
-          <button
-            type="button"
-            className={`btn btn-compact ${faceCameraActive ? 'btn-secondary' : 'btn-primary'}`}
-            disabled={faceCameraBusy}
-            onClick={onToggleCamera}
-            data-testid="study-camera-toggle"
-          >
-            {faceCameraActive ? 'Camera off' : 'Turn on camera'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-compact"
-            aria-expanded={stripVisible}
-            onClick={() => setStripPref(!stripVisible)}
-            data-testid="toggle-study-video-strip"
-          >
-            {stripVisible ? 'Hide videos' : 'Show videos'}
-          </button>
-          {faceCameraActive && (
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-compact"
-                disabled={!canFlipCamera}
-                onClick={onFlipCamera}
-                data-testid="study-flip-camera"
-              >
-                Flip camera
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-compact"
-                aria-pressed={selfMirrored}
-                onClick={onToggleMirror}
-                data-testid="study-mirror-toggle"
-              >
-                {selfMirrored ? 'Mirror: On' : 'Mirror: Off'}
-              </button>
-            </>
-          )}
-          {faceCameraActive && videoInputDevices.length > 0 && (
-            <select
-              className="mic-select"
-              aria-label="Camera device"
-              value={selectedCameraId}
-              onChange={(e) => onSelectCamera(e.target.value)}
-              data-testid="camera-device-select"
-            >
-              {videoInputDevices.map((dev) => (
-                <option key={dev.deviceId} value={dev.deviceId}>
-                  {dev.label}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        <span className="muted-text" style={{ fontSize: '0.78rem' }}>
-          360p · voice &amp; pages first
-        </span>
-      </div>
-
       {faceCameraError && (
         <div className="feedback feedback-error" role="alert" data-testid="study-camera-error">
           {faceCameraError}
@@ -152,7 +96,7 @@ export function StudyVideoStrip({
 
       {stripVisible && (
         <div
-          className={`study-video-grid${activePinned ? ' has-pinned' : ''}`}
+          className={`strip-tiles${activePinned ? ' has-pinned' : ''}`}
           data-testid="study-video-grid"
         >
           {orderedPeers.map((peer) => {
@@ -189,11 +133,48 @@ export function StudyVideoStrip({
                 onFlipCamera={isSelf ? onFlipCamera : undefined}
                 onToggleCamera={isSelf ? onToggleCamera : undefined}
                 onVolumeChange={!isSelf ? (vol) => onPeerVolumeChange(peer.peerId, vol) : undefined}
+                cameras={videoInputDevices}
+                selectedCameraId={selectedCameraId}
+                onSelectCamera={isSelf ? onSelectCamera : undefined}
                 onToggleLocalMute={!isSelf ? () => onPeerLocalMuteToggle(peer.peerId) : undefined}
               />
             );
           })}
+          {alone && onInvite && (
+            <button type="button" className="strip-invite" onClick={onInvite} data-testid="strip-invite">
+              {inviteCopied ? <Check aria-hidden="true" /> : <UserPlus aria-hidden="true" />}
+              <span>{inviteCopied ? 'Link copied' : 'Invite someone'}</span>
+            </button>
+          )}
         </div>
+      )}
+
+      <button
+        type="button"
+        className="strip-toggle"
+        aria-expanded={stripVisible}
+        aria-label={stripVisible ? 'Hide videos' : 'Show videos'}
+        onClick={() => setStripPref(!stripVisible)}
+        data-testid="toggle-study-video-strip"
+      >
+        {!stripVisible && (
+          <>
+            <span className="strip-avatars">
+              {peers.map((p) => (
+                <Avatar key={p.peerId} name={p.nickname} speaking={Boolean(speakingByPeer[p.peerId])} />
+              ))}
+            </span>
+            <span className="strip-names">{names}</span>
+          </>
+        )}
+        {stripVisible ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+      </button>
+
+      {!stripVisible && alone && onInvite && (
+        <button type="button" className="btn btn-primary btn-compact" onClick={onInvite} data-testid="strip-invite">
+          {inviteCopied ? <Check aria-hidden="true" /> : <UserPlus aria-hidden="true" />}
+          {inviteCopied ? 'Link copied' : 'Invite'}
+        </button>
       )}
     </section>
   );

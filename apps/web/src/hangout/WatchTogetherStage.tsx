@@ -23,8 +23,36 @@ import {
   shouldAcceptWatchSync,
   type StudyPeerConnection,
 } from '@platform-lounge/rtc';
+import {
+  AudioLines,
+  ListPlus,
+  ListVideo,
+  Link2,
+  Maximize,
+  MessageCircle,
+  Minimize,
+  Mic,
+  MonitorUp,
+  MonitorX,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  SendHorizontal,
+  SkipForward,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Tv,
+  Upload,
+  Users,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { IconButton, Row, RowGroup, SelectRow, Sheet, Slider, SliderRow } from '../ui/kit';
 import type { HangoutDrawerTab } from '../shell/roomUiReducer';
-import './watchTogether.css';
 
 const WATCH_REACTIONS = ['❤️', '😂', '🔥', '😮', '👏', '🍿'] as const;
 const HEARTBEAT_INTERVAL_MS = 4000;
@@ -67,6 +95,7 @@ export interface WatchTogetherStageProps {
   readonly activeTab: HangoutDrawerTab;
   readonly drawerOpen: boolean;
   readonly onSelectTab: (tab: HangoutDrawerTab) => void;
+  readonly onCloseDrawer: () => void;
 }
 
 function makeShortId(prefix: string): string {
@@ -150,6 +179,7 @@ export function WatchTogetherStage({
   activeTab,
   drawerOpen,
   onSelectTab,
+  onCloseDrawer,
 }: WatchTogetherStageProps) {
   const [sourceInput, setSourceInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
@@ -170,6 +200,8 @@ export function WatchTogetherStage({
   const [localFileNotice, setLocalFileNotice] = useState<string | null>(null);
   const [displayTimeSec, setDisplayTimeSec] = useState(0);
 
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const mixerButton = useRef<HTMLButtonElement>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const youtubeIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -758,7 +790,7 @@ export function WatchTogetherStage({
     syncStatus === 'synced' ? 'Synced' : syncStatus === 'catching-up' ? 'Catching up…' : 'Syncing…';
 
   return (
-    <div className={`hangout-scene-grid${drawerOpen && !theaterMode ? ' with-drawer' : ''}`}>
+    <div className={`hang${drawerOpen && !theaterMode ? ' hang-with-chat' : ''}`}>
       {/* Primary cinema player column — single stable media element across tab & theater changes */}
       <section
         className={`watch-stage${theaterMode ? ' watch-stage-theater' : ''}${
@@ -768,56 +800,45 @@ export function WatchTogetherStage({
         onClick={theaterMode ? bumpTheaterControls : undefined}
         data-testid="watch-together-stage"
       >
-        <div className="watch-header">
-          <div className="badge-row">
-            {screenShareActive ? (
-              <span className="badge badge-info">SHARING SCREEN</span>
-            ) : (
-              <span className="badge badge-info">WATCH TOGETHER</span>
-            )}
-            <strong className="watch-title-text">
+        <div className="watch-head">
+          <div className="watch-title">
+            {screenShareActive && <span className="live-tag">SHARING SCREEN</span>}
+            <strong>
               {screenShareActive
                 ? isLocalScreenShare
                   ? 'You are sharing your screen'
                   : 'Shared screen'
                 : syncState
                   ? syncState.title
-                  : 'Hangout Cinema'}
+                  : 'Watch together'}
             </strong>
             {syncState && !screenShareActive && (
               <span
-                className={`badge ${syncStatus === 'synced' ? 'badge-success' : 'badge-warning'}`}
+                className={`watch-sync${syncStatus === 'synced' ? ' watch-sync-ok' : ''}`}
                 data-testid="watch-sync-badge"
               >
                 {syncLabel}
               </span>
             )}
             {duckActive && autoDuck && (
-              <span className="badge badge-neutral" data-testid="watch-ducking-badge">
-                Auto-ducked
+              <span className="sr-only" data-testid="watch-ducking-badge">
+                Video volume lowered while someone speaks
               </span>
             )}
           </div>
 
-          <div className="action-row" style={{ margin: 0 }}>
-            {screenShareActive && isLocalScreenShare && (
-              <button
-                type="button"
-                className="btn btn-danger btn-compact"
-                onClick={onToggleScreenShare}
-              >
-                Stop sharing
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-secondary btn-compact"
-              onClick={() => setTheaterMode((v) => !v)}
-              data-testid="watch-theater-toggle"
-            >
-              {theaterMode ? 'Exit Theater' : 'Theater'}
+          {screenShareActive && isLocalScreenShare && (
+            <button type="button" className="btn btn-danger btn-compact" onClick={onToggleScreenShare}>
+              <MonitorX aria-hidden="true" />
+              Stop sharing
             </button>
-          </div>
+          )}
+          <IconButton
+            icon={theaterMode ? Minimize : Maximize}
+            label={theaterMode ? 'Exit theater' : 'Theater'}
+            onClick={() => setTheaterMode((v) => !v)}
+            data-testid="watch-theater-toggle"
+          />
         </div>
 
         <div className={`watch-viewport${screenShareActive ? ' featured' : ''}`}>
@@ -832,27 +853,31 @@ export function WatchTogetherStage({
             </>
           ) : !syncState ? (
             <div className="watch-empty" data-testid="watch-empty-state">
-              <p style={{ marginBottom: '0.4rem', fontWeight: 600 }}>Ready to watch together</p>
-              <p className="muted-text" style={{ color: '#cbd5e1', marginBottom: '0.85rem' }}>
-                Pick a YouTube link, direct video URL, local file, or share a tab — strictly P2P.
-              </p>
-              <div className="action-row" style={{ justifyContent: 'center' }}>
+              <Tv aria-hidden="true" />
+              <strong>Pick something to watch</strong>
+              <p>Everyone sees the same moment, in sync.</p>
+              <div className="watch-empty-actions">
                 <button
                   type="button"
-                  className="btn btn-primary btn-compact"
+                  className="btn btn-primary"
                   onClick={() => onSelectTab('source')}
                   data-testid="watch-choose-source-button"
                 >
-                  Choose source
+                  <Plus aria-hidden="true" />
+                  Add video
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  disabled={!screenShareSupported || screenShareBusy || !connected}
-                  onClick={onToggleScreenShare}
-                >
-                  Share screen / tab
-                </button>
+                {screenShareSupported && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={screenShareBusy || !connected}
+                    onClick={onToggleScreenShare}
+                    data-testid="watch-empty-screen-share-button"
+                  >
+                    <MonitorUp aria-hidden="true" />
+                    Share screen
+                  </button>
+                )}
               </div>
             </div>
           ) : syncState.sourceType === 'youtube' ? (
@@ -897,7 +922,7 @@ export function WatchTogetherStage({
 
           {autoplayBlocked && syncState && (
             <div className="watch-autoplay-overlay" data-testid="watch-autoplay-overlay">
-              <p style={{ margin: 0, fontWeight: 600 }}>Browser paused autoplay</p>
+              <strong>Your browser paused the video</strong>
               <button
                 type="button"
                 className="btn btn-primary"
@@ -907,7 +932,7 @@ export function WatchTogetherStage({
                 }}
                 data-testid="watch-autoplay-unlock"
               >
-                Tap to join playback &amp; sync
+                Tap to watch in sync
               </button>
             </div>
           )}
@@ -920,15 +945,9 @@ export function WatchTogetherStage({
 
           {theaterMode && chatOverlayOpen && (
             <aside className="watch-chat-overlay" data-testid="watch-chat-overlay">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong>Live Chat</strong>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  onClick={() => setChatOverlayOpen(false)}
-                >
-                  Hide
-                </button>
+              <div className="chat-head">
+                <strong>Chat</strong>
+                <IconButton icon={X} size="sm" label="Hide chat" onClick={() => setChatOverlayOpen(false)} />
               </div>
               <div className="watch-chat-overlay-log">
                 {chatMessages.map((m) => (
@@ -939,7 +958,7 @@ export function WatchTogetherStage({
                 ))}
               </div>
               <form
-                style={{ display: 'flex', gap: '0.35rem' }}
+                className="composer"
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!overlayChatDraft.trim()) return;
@@ -949,173 +968,181 @@ export function WatchTogetherStage({
               >
                 <input
                   type="text"
-                  placeholder="Chat while watching…"
+                  placeholder="Message"
+                  aria-label="Message"
                   value={overlayChatDraft}
                   onChange={(e) => setOverlayChatDraft(e.target.value)}
-                  style={{ flex: 1, minWidth: 0 }}
                 />
-                <button type="submit" className="btn btn-primary btn-compact">
-                  Send
-                </button>
+                <IconButton
+                  icon={SendHorizontal}
+                  type="submit"
+                  tone="primary"
+                  label="Send"
+                  disabled={!overlayChatDraft.trim()}
+                />
               </form>
             </aside>
           )}
         </div>
 
-        <div className="watch-theater-dock">
-          <div className="watch-controls-bar">
-            {!screenShareActive && (
-              <div className="action-row" style={{ margin: 0 }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-compact"
-                  disabled={!syncState || !canControl}
-                  onClick={handleTogglePlayPause}
-                  data-testid="watch-play-pause-button"
-                >
-                  {syncState?.playing ? 'Pause' : 'Play'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  disabled={!syncState || !canControl}
-                  onClick={() => handleSeekBy(-10)}
-                  data-testid="watch-seek-back-button"
-                >
-                  -10s
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  disabled={!syncState || !canControl}
-                  onClick={() => handleSeekBy(10)}
-                  data-testid="watch-seek-forward-button"
-                >
-                  +10s
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  disabled={!syncState}
-                  onClick={() => syncState && applySyncToLocalPlayer(syncState, true)}
-                  data-testid="watch-resync-button"
-                >
-                  Re-sync
-                </button>
-                {syncState && (
-                  <span
-                    className="muted-text"
-                    style={{ fontVariantNumeric: 'tabular-nums', minWidth: '3rem' }}
-                    data-testid="watch-time-readout"
-                  >
-                    {formatSec(displayTimeSec)}
-                  </span>
-                )}
-              </div>
-            )}
-
-            <div className="watch-mixer">
-              <label>
-                <span>Video</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(videoVolume * 100)}
-                  onChange={(e) => setVideoVolume(Number(e.target.value) / 100)}
-                  aria-label="Video volume"
-                  data-testid="watch-video-volume"
-                />
-              </label>
-              <label>
-                <span>Voice</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(voiceMasterVolume * 100)}
-                  onChange={(e) => onVoiceMasterVolumeChange(Number(e.target.value) / 100)}
-                  aria-label="Friends voice volume"
-                  data-testid="watch-voice-volume"
-                />
-              </label>
-              <label style={{ cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={autoDuck}
-                  onChange={(e) => setAutoDuck(e.target.checked)}
-                  data-testid="watch-autoduck-toggle"
-                />
-                <span>Auto-Duck</span>
-              </label>
-              {theaterMode && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-compact"
-                    onClick={() => setChatOverlayOpen((v) => !v)}
-                    data-testid="watch-chat-overlay-toggle"
-                  >
-                    {chatOverlayOpen ? 'Hide chat' : 'Chat overlay'}
-                  </button>
-                  <div className="action-row" style={{ margin: 0 }}>
-                    {WATCH_REACTIONS.map((emoji) => (
-                      <button
-                        key={emoji}
-                        type="button"
-                        className="btn btn-secondary btn-compact"
-                        onClick={() => onSendReaction(emoji)}
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-                </>
+        <div className="watch-controls">
+          {!screenShareActive && (
+            <div className="watch-transport">
+              <IconButton
+                icon={RotateCcw}
+                label="Back 10 seconds"
+                disabled={!syncState || !canControl}
+                onClick={() => handleSeekBy(-10)}
+                data-testid="watch-seek-back-button"
+              />
+              <IconButton
+                icon={syncState?.playing ? Pause : Play}
+                className="ib-solid"
+                label={syncState?.playing ? 'Pause' : 'Play'}
+                disabled={!syncState || !canControl}
+                onClick={handleTogglePlayPause}
+                data-testid="watch-play-pause-button"
+              />
+              <IconButton
+                icon={RotateCw}
+                label="Forward 10 seconds"
+                disabled={!syncState || !canControl}
+                onClick={() => handleSeekBy(10)}
+                data-testid="watch-seek-forward-button"
+              />
+              {syncState && (
+                <span className="watch-time" data-testid="watch-time-readout">
+                  {formatSec(displayTimeSec)}
+                </span>
               )}
             </div>
-          </div>
+          )}
+
+          <label className="watch-volume">
+            <Volume2 aria-hidden="true" />
+            <Slider
+              label="Video volume"
+              value={videoVolume}
+              onChange={setVideoVolume}
+              testId="watch-video-volume"
+            />
+          </label>
+
+          {theaterMode && (
+            <>
+              <div className="watch-reactions" role="group" aria-label="Reactions">
+                {WATCH_REACTIONS.map((emoji) => (
+                  <button key={emoji} type="button" className="reaction" onClick={() => onSendReaction(emoji)}>
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              <IconButton
+                icon={MessageCircle}
+                label={chatOverlayOpen ? 'Hide chat' : 'Show chat'}
+                tone={chatOverlayOpen ? 'on' : 'plain'}
+                onClick={() => setChatOverlayOpen((v) => !v)}
+                data-testid="watch-chat-overlay-toggle"
+              />
+            </>
+          )}
+
+          <IconButton
+            icon={SlidersHorizontal}
+            label="Sound and sync"
+            aria-haspopup="dialog"
+            aria-expanded={mixerOpen}
+            buttonRef={mixerButton}
+            onClick={() => setMixerOpen((v) => !v)}
+            data-testid="watch-mixer-button"
+          />
+          {mixerOpen && (
+            <Sheet title="Sound and sync" anchor={mixerButton} onClose={() => setMixerOpen(false)}>
+              <RowGroup label="Sound">
+                <SliderRow
+                  icon={Mic}
+                  label="Voices"
+                  ariaLabel="Friends voice volume"
+                  value={voiceMasterVolume}
+                  onChange={onVoiceMasterVolumeChange}
+                  testId="watch-voice-volume"
+                />
+                <Row
+                  icon={AudioLines}
+                  label="Quiet the video when someone talks"
+                  on={autoDuck}
+                  onClick={() => setAutoDuck((v) => !v)}
+                  data-testid="watch-autoduck-toggle"
+                />
+              </RowGroup>
+              <RowGroup label="Sync">
+                <Row
+                  icon={RefreshCw}
+                  label="Sync with everyone now"
+                  disabled={!syncState}
+                  onClick={() => {
+                    if (syncState) applySyncToLocalPlayer(syncState, true);
+                    setMixerOpen(false);
+                  }}
+                  data-testid="watch-resync-button"
+                />
+                {isHost && (
+                  <Row
+                    icon={Users}
+                    label="Let everyone control playback"
+                    on={controllerMode === 'everyone'}
+                    onClick={handleControllerModeToggle}
+                    data-testid="watch-controller-mode"
+                  />
+                )}
+              </RowGroup>
+            </Sheet>
+          )}
         </div>
       </section>
 
-      {/* Exclusive Social Drawer (Chat | Up Next | Source) — removed from focus in Theater Mode */}
       {drawerOpen && !theaterMode && (
-        <aside className="chat-drawer" aria-label="Hangout panel" data-testid="hangout-social-drawer">
-          <div className="segments" role="tablist" aria-label="Hangout tabs">
-            <button
-              type="button"
-              role="tab"
-              id="hangout-tab-chat"
-              aria-selected={activeTab === 'chat'}
-              aria-controls="hangout-panel-chat"
-              onClick={() => onSelectTab('chat')}
-              data-testid="hangout-tab-chat"
-            >
-              Chat
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="hangout-tab-queue"
-              aria-selected={activeTab === 'queue'}
-              aria-controls="hangout-panel-queue"
-              onClick={() => onSelectTab('queue')}
-              data-testid="watch-queue-toggle"
-            >
-              Up Next ({queue.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="hangout-tab-source"
-              aria-selected={activeTab === 'source'}
-              aria-controls="hangout-panel-source"
-              onClick={() => onSelectTab('source')}
-              data-testid="hangout-tab-source"
-            >
-              Source
-            </button>
+        <aside className="chat" aria-label="Hangout panel" data-testid="hangout-social-drawer">
+          <div className="panel-head">
+            <div className="segments" role="tablist" aria-label="Hangout tabs">
+              <button
+                type="button"
+                role="tab"
+                id="hangout-tab-chat"
+                aria-selected={activeTab === 'chat'}
+                aria-controls="hangout-panel-chat"
+                onClick={() => onSelectTab('chat')}
+                data-testid="hangout-tab-chat"
+              >
+                <MessageCircle aria-hidden="true" />
+                Chat
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="hangout-tab-queue"
+                aria-selected={activeTab === 'queue'}
+                aria-controls="hangout-panel-queue"
+                onClick={() => onSelectTab('queue')}
+                data-testid="watch-queue-toggle"
+              >
+                <ListVideo aria-hidden="true" />
+                {queue.length > 0 ? `Up next (${queue.length})` : 'Up next'}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="hangout-tab-source"
+                aria-selected={activeTab === 'source'}
+                aria-controls="hangout-panel-source"
+                onClick={() => onSelectTab('source')}
+                data-testid="hangout-tab-source"
+              >
+                <Link2 aria-hidden="true" />
+                Add
+              </button>
+            </div>
+            <IconButton icon={X} size="sm" label="Close panel" onClick={onCloseDrawer} />
           </div>
 
           {activeTab === 'chat' && (
@@ -1123,27 +1150,38 @@ export function WatchTogetherStage({
               id="hangout-panel-chat"
               role="tabpanel"
               aria-labelledby="hangout-tab-chat"
-              className="hangout-tab-panel"
+              className="chat-panel"
             >
+              {chatMessages.length === 0 && (
+                <p className="chat-empty">No messages yet. Messages disappear when the room ends.</p>
+              )}
               <div
                 role="log"
-                className="hangout-chat-log"
+                className="chat-log"
                 ref={(node) => {
                   if (node) node.scrollTop = node.scrollHeight;
                 }}
               >
-                {chatMessages.map((m) => (
-                  <div key={`${m.sender}:${m.messageId}`}>
-                    <strong>{peers.find((p) => p.peerId === m.sender)?.nickname ?? 'Former member'} </strong>
+                {chatMessages.map((m, i) => (
+                  <div
+                    key={`${m.sender}:${m.messageId}`}
+                    className={`bubble${m.sender === me ? ' bubble-me' : ''}`}
+                  >
+                    {m.sender !== me && chatMessages[i - 1]?.sender !== m.sender && (
+                      <strong>
+                        {peers.find((p) => p.peerId === m.sender)?.nickname ?? 'Former member'}
+                      </strong>
+                    )}
                     <span>{m.text}</span>
                   </div>
                 ))}
               </div>
-              <div className="action-row reactions">
+              <div className="reaction-row" role="group" aria-label="Reactions">
                 {reactions.map((r) => (
                   <button
                     key={r}
                     type="button"
+                    className="reaction"
                     disabled={!connected}
                     onClick={() => onSendReaction(r)}
                   >
@@ -1152,7 +1190,7 @@ export function WatchTogetherStage({
                 ))}
               </div>
               <form
-                className="hangout-chat-composer"
+                className="composer"
                 onSubmit={(e) => {
                   e.preventDefault();
                   onSendChat(chatDraft);
@@ -1160,18 +1198,18 @@ export function WatchTogetherStage({
               >
                 <input
                   aria-label="Squad message"
-                  placeholder="Message the squad"
+                  placeholder="Message"
                   maxLength={500}
                   value={chatDraft}
                   onChange={(e) => onChatDraftChange(e.target.value)}
                 />
-                <button
+                <IconButton
+                  icon={SendHorizontal}
                   type="submit"
-                  className="btn btn-primary btn-compact"
+                  tone="primary"
+                  label="Send"
                   disabled={!connected || !chatDraft.trim()}
-                >
-                  Send
-                </button>
+                />
               </form>
             </div>
           )}
@@ -1181,59 +1219,60 @@ export function WatchTogetherStage({
               id="hangout-panel-queue"
               role="tabpanel"
               aria-labelledby="hangout-tab-queue"
-              className="hangout-tab-panel"
+              className="chat-panel"
               data-testid="watch-queue-drawer"
             >
-              <div className="watch-queue-header">
-                <strong>Up Next ({queue.length})</strong>
-                {queue.length > 0 && canControl && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-compact"
-                    onClick={handleSkipNext}
-                    data-testid="watch-skip-next-button"
-                  >
-                    Skip next
-                  </button>
-                )}
-              </div>
               {queue.length === 0 ? (
-                <p className="muted-text" style={{ margin: 0 }}>
-                  No queued videos yet. Open the Source tab to queue a YouTube or direct video link.
-                </p>
+                <div className="chat-empty">
+                  <ListVideo aria-hidden="true" />
+                  <p>Nothing queued. Add a link to line up the next video.</p>
+                  <button type="button" className="btn btn-secondary" onClick={() => onSelectTab('source')}>
+                    <Plus aria-hidden="true" />
+                    Add video
+                  </button>
+                </div>
               ) : (
-                <ul className="watch-queue-list">
-                  {queue.map((item, idx) => (
-                    <li key={item.id} className="watch-queue-item" data-testid="watch-queue-item">
-                      <span>
-                        {idx + 1}. <strong>{item.title}</strong>
-                      </span>
-                      <div className="action-row" style={{ margin: 0 }}>
+                <>
+                  <ul className="queue-list">
+                    {queue.map((item, idx) => (
+                      <li key={item.id} data-testid="watch-queue-item">
+                        <span className="queue-title">
+                          {idx + 1}. <strong>{item.title}</strong>
+                        </span>
                         {canControl && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-compact"
+                          <IconButton
+                            icon={Play}
+                            size="sm"
+                            label={`Play ${item.title}`}
                             onClick={() =>
                               handlePlayQueueItem(
                                 item,
                                 queue.filter((q) => q.id !== item.id)
                               )
                             }
-                          >
-                            Play
-                          </button>
+                          />
                         )}
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-compact"
+                        <IconButton
+                          icon={Trash2}
+                          size="sm"
+                          label={`Remove ${item.title}`}
                           onClick={() => emitQueue(queue.filter((q) => q.id !== item.id))}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                  {canControl && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleSkipNext}
+                      data-testid="watch-skip-next-button"
+                    >
+                      <SkipForward aria-hidden="true" />
+                      Play next
+                    </button>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -1243,18 +1282,18 @@ export function WatchTogetherStage({
               id="hangout-panel-source"
               role="tabpanel"
               aria-labelledby="hangout-tab-source"
-              className="hangout-tab-panel"
+              className="chat-panel"
               data-testid="watch-source-panel"
             >
-              <div className="watch-source-stack">
+              <div className="source">
                 <label className="field-label" htmlFor="watch-url-input">
-                  YouTube or direct video URL
+                  YouTube or video link
                 </label>
                 <input
                   id="watch-url-input"
                   type="url"
                   className="text-input"
-                  placeholder="https://youtu.be/... or .mp4/.webm"
+                  placeholder="https://youtu.be/…"
                   value={sourceInput}
                   onChange={(e) => setSourceInput(e.target.value)}
                   aria-label="Watch Together video URL"
@@ -1263,91 +1302,83 @@ export function WatchTogetherStage({
                 <input
                   type="text"
                   className="text-input"
-                  placeholder="Optional title"
+                  placeholder="Title (optional)"
                   value={titleInput}
                   onChange={(e) => setTitleInput(e.target.value)}
                   aria-label="Video title"
                 />
-                <div className="action-row" style={{ margin: 0 }}>
+                <div className="source-actions">
                   <button
                     type="button"
-                    className="btn btn-primary btn-compact"
+                    className="btn btn-primary"
                     disabled={!canControl || !sourceInput.trim()}
                     onClick={handleLoadSource}
                     data-testid="watch-load-button"
                   >
-                    Load video
+                    <Play aria-hidden="true" />
+                    Play now
                   </button>
                   <button
                     type="button"
-                    className="btn btn-secondary btn-compact"
+                    className="btn btn-secondary"
                     disabled={!sourceInput.trim()}
                     onClick={handleAddToQueue}
                     data-testid="watch-queue-add-button"
                   >
-                    + Up Next
+                    <ListPlus aria-hidden="true" />
+                    Up next
                   </button>
                 </div>
 
-                <label
-                  className="btn btn-secondary btn-compact"
-                  style={{ cursor: canControl ? 'pointer' : 'not-allowed', textAlign: 'center' }}
-                >
-                  Local video file
-                  <input
-                    type="file"
-                    accept="video/*"
-                    hidden
-                    disabled={!canControl}
-                    onChange={(e) => {
-                      handleLocalFilePick(e.target.files?.[0]);
-                      e.target.value = '';
-                    }}
-                    data-testid="watch-local-file-input"
-                  />
-                </label>
-
-                <hr className="drawer-divider" />
-
-                <div className="watch-source-stack">
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${isLocalScreenShare ? 'btn-danger' : 'btn-secondary'}`}
-                    disabled={!isLocalScreenShare && (!screenShareSupported || screenShareActive || screenShareBusy || !connected)}
+                <RowGroup label="Other sources">
+                  <label className={`row${canControl ? '' : ' row-disabled'}`}>
+                    <Upload aria-hidden="true" />
+                    <span className="row-label">Video from this device</span>
+                    <input
+                      type="file"
+                      accept="video/*"
+                      hidden
+                      disabled={!canControl}
+                      onChange={(e) => {
+                        handleLocalFilePick(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                      data-testid="watch-local-file-input"
+                    />
+                  </label>
+                  <Row
+                    icon={isLocalScreenShare ? MonitorX : MonitorUp}
+                    label={isLocalScreenShare ? 'Stop sharing' : 'Share screen'}
+                    danger={isLocalScreenShare}
+                    disabled={
+                      !isLocalScreenShare &&
+                      (!screenShareSupported || screenShareActive || screenShareBusy || !connected)
+                    }
                     onClick={onToggleScreenShare}
                     data-testid="hangout-screen-share-button"
-                  >
-                    {isLocalScreenShare ? 'Stop sharing' : 'Share screen / tab'}
-                  </button>
-                  <select
-                    aria-label="Screen quality"
-                    className="theme-select"
-                    value={screenHint}
-                    disabled={screenShareBusy}
-                    onChange={(e) => onScreenHintChange(e.target.value)}
-                  >
-                    <option value="motion">Smooth video (Watch-along)</option>
-                    <option value="detail">Sharp text / code</option>
-                  </select>
-                  {isHost && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-compact"
-                      onClick={handleControllerModeToggle}
-                      data-testid="watch-controller-mode"
-                    >
-                      {controllerMode === 'host-only' ? 'Host-only controls' : 'Anyone can control'}
-                    </button>
+                  />
+                  {screenShareSupported && (
+                    <SelectRow
+                      icon={Sparkles}
+                      label="Screen quality"
+                      value={screenHint}
+                      disabled={screenShareBusy}
+                      options={[
+                        { value: 'motion', label: 'Smooth video' },
+                        { value: 'detail', label: 'Sharp text' },
+                      ]}
+                      onChange={onScreenHintChange}
+                    />
                   )}
-                </div>
+                </RowGroup>
 
                 {!screenShareSupported && (
-                  <p className="muted-text" style={{ margin: 0, fontSize: '0.8rem' }}>
-                    Screen sharing requires a supported desktop browser. You can still watch here.
+                  <p className="row-note">
+                    Sharing a screen needs a computer. You can still watch one here.
                   </p>
                 )}
                 {(sourceError || localFileNotice || screenNotice) && (
-                  <p role="alert" className="feedback feedback-error" style={{ margin: 0 }}>
+                  <p role="alert" className="feedback feedback-error">
                     {sourceError || localFileNotice || screenNotice}
                   </p>
                 )}

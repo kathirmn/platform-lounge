@@ -54,7 +54,7 @@ test.describe('Phase 7C — Host Moderation, Synced Timer, Raise Hand, Audio Erg
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-02' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 
@@ -165,7 +165,7 @@ test.describe('Phase 7C — Host Moderation, Synced Timer, Raise Hand, Audio Erg
       });
 
       // Host kicks GuestTwo specifically.
-      const guestTwoRow = host.locator('.roster-item', { hasText: 'GuestTwo' });
+      const guestTwoRow = host.locator('[data-testid^="roster-peer-"]', { hasText: 'GuestTwo' });
       await guestTwoRow.getByTestId('kick-peer-button').click();
       await expect(guest2.getByTestId('kicked-notice')).toContainText(
         'You were removed from the room by the host.',
@@ -193,8 +193,10 @@ test.describe('Phase 7C — Host Moderation, Synced Timer, Raise Hand, Audio Erg
         timeout: 10_000,
       });
       await expect(guest1.getByTestId('study-timer-clock')).toHaveText('25:00');
-      await host.getByTestId('toggle-timer-button').click();
-      await guest1.getByTestId('toggle-timer-button').click();
+      for (const p of [host, guest1]) {
+        await p.keyboard.press('Escape');
+        await expect(p.getByTestId('study-timer-panel')).toHaveCount(0);
+      }
 
       // Guest 1 raises hand via button, Host sees raised-hand-badge, Guest 1 lowers via H key.
       await guest1.getByTestId('raise-hand-button').click();
@@ -225,7 +227,7 @@ test.describe('Phase 7C — Host Moderation, Synced Timer, Raise Hand, Audio Erg
       await expect(slider).toBeVisible({ timeout: 10_000 });
       await slider.fill('40');
       await host.getByTestId('peer-local-mute').first().click();
-      await expect(host.getByTestId('peer-local-mute').first()).toHaveText('Unmute local');
+      await expect(host.getByTestId('peer-local-mute').first()).toHaveAttribute('aria-pressed', 'true');
 
       // Mute Host mic -> hold Space for Push-to-Talk -> release Space -> back to muted.
       await host.getByTestId('mic-toggle-button').click();

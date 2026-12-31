@@ -71,14 +71,14 @@ export function VaultSection({ onCount, onOpenDeck }: VaultSectionProps) {
 
   return (
     <section
-      className="card vault-section"
+      className="vault"
       aria-labelledby="saved-decks-heading"
       data-testid="vault-section"
     >
       <div className="panel-header">
         <div>
           <h2 id="saved-decks-heading" className="section-title">
-            Saved Offline Decks ({decks.length})
+            Saved decks ({decks.length})
           </h2>
         </div>
         {decks.length > 0 && (
@@ -98,8 +98,7 @@ export function VaultSection({ onCount, onOpenDeck }: VaultSectionProps) {
         <p className="muted-text">Checking local vault…</p>
       ) : decks.length === 0 ? (
         <p className="muted-text" data-testid="vault-empty-state">
-          No saved study decks on this device yet. Inside a Study Room, click &ldquo;Save to
-          Vault&rdquo; to keep an offline copy.
+          Nothing saved yet. In a study room, choose Save to Vault to keep the pages on this device.
         </p>
       ) : (
         <ul className="vault-list" data-testid="vault-deck-list">

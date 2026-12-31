@@ -188,18 +188,20 @@ test('a duplicated tab takes the seat without the two tabs fighting', async ({ b
   await expect(first.getByTestId('connection-status')).not.toHaveText('Connected');
 });
 
-test('an invisible tile button cannot be clicked and drawing tools report their state', async ({
+test('the options button on a video stays visible and drawing tools report their state', async ({
   browser,
 }) => {
   const { host } = await hostAndGuest(browser, 'start-room-button');
   await uploadAndSharePage(host);
   await expect(host.getByTestId('tool-pen')).toHaveAttribute('aria-pressed', 'true');
   await expect(host.getByTestId('tool-pointer')).toHaveAttribute('aria-pressed', 'false');
-  await host.getByTestId('study-camera-toggle').click();
-  await expect(host.locator('.participant-tile-overlay').first()).toBeAttached();
+  await host.getByTestId('dock-camera-button').click();
   await host.mouse.move(0, 0);
-  const overlay = host.locator('.participant-tile-overlay').first();
-  await expect(overlay).toHaveCSS('pointer-events', 'none');
-  await host.locator('.participant-tile').first().hover();
-  await expect(overlay).toHaveCSS('pointer-events', 'auto');
+  // One button per video, never hidden while clickable; everything else opens from it.
+  const options = host.getByTestId('tile-options-button').first();
+  await expect(options).toBeVisible();
+  await expect(options).toHaveCSS('opacity', '1');
+  await expect(host.getByTestId('tile-mirror-button')).toHaveCount(0);
+  await options.click();
+  await expect(host.getByTestId('tile-mirror-button')).toBeVisible();
 });

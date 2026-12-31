@@ -22,7 +22,6 @@ import {
   type CompanionStateMessage,
 } from '@platform-lounge/protocol';
 import { CompanionLinkBadge, CompanionLinkDetails } from './CompanionLinkStatus';
-import { RouteBadge } from '../room/RouteBadge';
 import { previewConstraints, type Route, CompanionPeerConnection, type CompanionDiagnostics, type PeerConnectionState, type RelayNotice } from '@platform-lounge/rtc';
 import { PageTransferSession } from '@platform-lounge/transfer';
 import { StudyCanvas } from '../canvas/StudyCanvas';
@@ -844,8 +843,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
       <div className="room-header">
         <div>
           <p className="eyebrow">
-            Paired • StudyLounge · Room{' '}
-            {redeemed?.roomCode}
+            Paired with room {redeemed?.roomCode}
           </p>
           <h1 className="hero-title">
             {settings.live ? 'Classmates can see this' : `Private to ${redeemed?.ownerNickname}`}
@@ -867,13 +865,12 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
         </span>
         <CompanionLinkBadge state={rtcState} />
       </div>
-      <RouteBadge route={rtcState === 'connected' ? route : undefined} />
-      <p className="muted-text">Relay policy {policy === 'auto' ? 'Auto' : 'Direct only'}</p>
       <CompanionLinkDetails
         state={rtcState}
         diagnostics={diagnostics}
         route={route}
         relayNotice={relayNotice}
+        policy={policy}
         retry={() => {
           pcRef.current?.retryDirect();
           if (!redeemed || !clientRef.current?.sendCompanionReady(redeemed.pairGen)) {
@@ -937,13 +934,13 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
             </button>
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-secondary"
               onClick={() => {
                 void handleRevoke();
               }}
               data-testid="companion-revoke-button"
             >
-              Unpair / Revoke
+              Unpair
             </button>
           </div>
         </>
@@ -969,13 +966,6 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               {pauseReason}
             </p>
           )}
-          <p className="panel-note">
-            Video only (no mic/speaker). Captured photos and imports go privately to your laptop
-            first.{' '}
-            {settings.live
-              ? 'Classmates see this live picture, but no photo until you approve it.'
-              : 'Classmates see nothing until you approve.'}
-          </p>
 
           <div className={capturing ? 'viewfinder-box blink' : 'viewfinder-box'}>
             <video
@@ -1028,6 +1018,13 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
             }} data-testid="companion-send-batch-button">Send to owner ({batch.length})</button>
             {batch.length > 0 && <button disabled={capturing} onClick={() => setBatch(prev => prev.slice(0,-1))}>Undo last</button>}
           </div>
+          <p className="panel-note">
+            Video only (no mic/speaker). Captured photos and imports go privately to your laptop
+            first.{' '}
+            {settings.live
+              ? 'Classmates see this live picture, but no photo until you approve it.'
+              : 'Classmates see nothing until you approve.'}
+          </p>
           {lastCommandSummary && (
             <p className="muted-text" data-testid="companion-last-command">
               Last command: {lastCommandSummary}
@@ -1070,7 +1067,7 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
               onClick={() => importInputRef.current?.click()}
               data-testid="companion-import-button"
             >
-              Import gallery / screenshot
+              Import photos
             </button>
             <button
               type="button"
@@ -1084,13 +1081,13 @@ export function CompanionView({ currentHref, currentOrigin, onExit }: CompanionV
             </button>
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-secondary"
               onClick={() => {
                 void handleRevoke();
               }}
               data-testid="companion-revoke-button"
             >
-              Unpair / Revoke
+              Unpair
             </button>
           </div>
         </>

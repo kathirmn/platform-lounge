@@ -60,7 +60,7 @@ test.describe('Phase 7B — Offline Study Vault, Installable PWA & Keyboard Shor
     const healthRes = await request.get('/api/health');
     expect(healthRes.status()).toBe(200);
     const health = (await healthRes.json()) as Record<string, unknown>;
-    expect(health).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-01' });
+    expect(health).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-02' });
 
     const manifestRes = await request.get('/manifest.webmanifest');
     expect(manifestRes.status()).toBe(200);
@@ -185,11 +185,11 @@ test.describe('Phase 7B — Offline Study Vault, Installable PWA & Keyboard Shor
       // 5. Verify keyboard shortcuts (M, 1/2/3, ArrowRight, ArrowLeft) & input-focus safety.
       await hostPage.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await hostPage.keyboard.press('1');
-      await expect(hostPage.getByTestId('tool-pointer')).toHaveClass(/btn-primary/);
+      await expect(hostPage.getByTestId('tool-pointer')).toHaveAttribute('aria-pressed', 'true');
       await hostPage.keyboard.press('3');
-      await expect(hostPage.getByTestId('tool-highlighter')).toHaveClass(/btn-primary/);
+      await expect(hostPage.getByTestId('tool-highlighter')).toHaveAttribute('aria-pressed', 'true');
       await hostPage.keyboard.press('2');
-      await expect(hostPage.getByTestId('tool-pen')).toHaveClass(/btn-primary/);
+      await expect(hostPage.getByTestId('tool-pen')).toHaveAttribute('aria-pressed', 'true');
 
       // Toggle mic with M (starts muted -> unmuted -> muted).
       await expect(hostPage.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'false');

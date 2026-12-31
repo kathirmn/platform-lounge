@@ -1,4 +1,37 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import {
+  Archive,
+  Check,
+  ClipboardList,
+  Copy,
+  Ellipsis,
+  FileDown,
+  Hand,
+  Info,
+  Keyboard,
+  Layers,
+  Lock,
+  LockOpen,
+  LogOut,
+  MessageCircle,
+  Mic,
+  MicOff,
+  MonitorUp,
+  MonitorX,
+  Plus,
+  ScanLine,
+  Smartphone,
+  Timer,
+  UserPlus,
+  UserX,
+  Users,
+  Video,
+  VideoOff,
+  Volume2,
+  VolumeX,
+  Waypoints,
+  X,
+} from 'lucide-react';
 import type { InkTool } from '@platform-lounge/ink';
 import {
   computeTimerRemainingMs,
@@ -20,6 +53,7 @@ import type { ConnectionState } from '../signaling/client';
 import { Filmstrip } from '../video/Filmstrip';
 import { StudyScreenStage } from '../video/StudyScreenStage';
 import { StudyVideoStrip } from '../video/StudyVideoStrip';
+import { Avatar, IconButton, Row, RowGroup, SelectRow, Sheet, Slider } from '../ui/kit';
 import type { RoomUiAction, RoomUiState } from './roomUiReducer';
 
 const HangoutWorkspace = lazy(() =>
@@ -136,6 +170,13 @@ export function SharedStudio({
   const [openPdfSignal, setOpenPdfSignal] = useState(0);
   const [openFilePickerSignal, setOpenFilePickerSignal] = useState(0);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const timerButton = useRef<HTMLButtonElement>(null);
+
+  const fromMenu = (action: () => void) => () => {
+    setMoreMenuOpen(false);
+    action();
+  };
 
   const connected = connectionState === 'connected';
   const effectiveMuted = rtc.isMuted && !rtc.pushToTalkActive;
@@ -151,266 +192,223 @@ export function SharedStudio({
     dispatchUi({ type: 'live-desk-changed', active: liveDeskActive });
   }, [dispatchUi, liveDeskActive]);
 
-  const remotePeers = peers.filter((p) => p.peerId !== peerId);
 
   return (
     <div
-      className={`shared-studio mode-${mode}`}
+      className="studio"
       data-testid="live-room-view"
       data-room-mode={mode}
     >
-      {/* Row 1: 48px UtilityBar */}
-      <header className="studio-utility-bar" data-testid="studio-utility-bar">
-        <div className="utility-left">
+      <header className="bar" data-testid="studio-utility-bar">
+        <div className="bar-left">
           <button
             type="button"
-            className="btn btn-secondary btn-compact utility-code-btn"
+            className="code-pill"
             onClick={onCopyCode}
             aria-label={`Copy room code ${roomCode}`}
+            title="Copy room code"
             data-testid="copy-code-button"
           >
-            <span className="room-code" data-testid="live-room-code">
+            <span className="code-text" data-testid="live-room-code">
               {roomCode}
             </span>
-            <span className="utility-code-tag">
-              {codeCopyStatus === 'copied' ? 'Copied' : 'Copy'}
-            </span>
+            {codeCopyStatus === 'copied' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
           </button>
-
-          {hasInviteUrl && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-compact utility-invite-btn"
-              onClick={onCopyInvite}
-              data-testid="live-copy-invite"
-            >
-              {copyStatus === 'copied' ? 'Invite copied' : 'Copy invite'}
-            </button>
+          <span
+            className={`conn${connected ? ' conn-ok' : ''}`}
+            title={connected ? 'Connected' : undefined}
+            data-testid="connection-status"
+          >
+            <span className={connected ? 'sr-only' : undefined}>
+              {connected
+                ? 'Connected'
+                : connectionState === 'reconnecting'
+                  ? 'Reconnecting…'
+                  : connectionState === 'connecting'
+                    ? 'Connecting…'
+                    : 'Disconnected'}
+            </span>
+          </span>
+          {roomLocked && (
+            <span className="bar-lock" title="Room is locked" data-testid="room-locked-badge">
+              <Lock aria-hidden="true" />
+              <span className="sr-only">Locked</span>
+            </span>
           )}
+        </div>
 
-          <div className="segments mode-segment" role="group" aria-label="Room mode">
+        {isHost ? (
+          <div className="segments bar-modes" role="group" aria-label="Room mode">
             <button
               type="button"
               aria-pressed={mode === 'study'}
-              disabled={!isHost || !connected}
+              disabled={!connected}
               onClick={() => onSwitchMode('study')}
               data-testid="mode-segment-study"
             >
-              StudyLounge
+              Study
             </button>
             <button
               type="button"
               aria-pressed={mode === 'hangout'}
-              disabled={!isHost || !connected}
+              disabled={!connected}
               onClick={() => onSwitchMode('hangout')}
               data-testid="mode-segment-hangout"
             >
               Hangout
             </button>
           </div>
-          <span className="sr-only" data-testid="room-mode">
-            {mode === 'hangout' ? 'Hangout Lounge' : 'Study Room'}
-          </span>
-        </div>
+        ) : null}
+        <span className={isHost ? 'sr-only' : 'bar-title'} data-testid="room-mode">
+          {mode === 'hangout' ? 'Hangout Lounge' : 'Study Room'}
+        </span>
 
-        <div className="utility-center">
-          <span
-            className={`badge ${connected ? 'badge-success' : 'badge-neutral'}`}
-            data-testid="connection-status"
-          >
-            {connected
-              ? 'Connected'
-              : connectionState === 'reconnecting'
-                ? 'Reconnecting…'
-                : connectionState === 'connecting'
-                  ? 'Connecting…'
-                  : 'Disconnected'}
-          </span>
-          <span className="badge badge-neutral utility-count-badge">
-            {peers.length}/4
-          </span>
-          {roomLocked && (
-            <span className="badge badge-warning" data-testid="room-locked-badge">
-              Locked
-            </span>
+        <div className="bar-right">
+          {hasInviteUrl && (
+            <IconButton
+              icon={copyStatus === 'copied' ? Check : UserPlus}
+              label={copyStatus === 'copied' ? 'Invite copied' : 'Copy invite'}
+              className="bar-wide"
+              onClick={onCopyInvite}
+              data-testid="live-copy-invite"
+            />
           )}
-        </div>
-
-        <div className="utility-right">
-          {mode === 'study' && (
-            <>
-              <div className="utility-timer-wrap">
-                <button
-                  type="button"
-                  className={`btn btn-compact ${uiState.timerPopoverOpen ? 'btn-primary' : 'btn-secondary'}`}
-                  aria-expanded={uiState.timerPopoverOpen}
-                  onClick={() => dispatchUi({ type: 'toggle-timer-popover' })}
-                  data-testid="toggle-timer-button"
-                >
-                  <ClockPill timer={rtc.studyTimer} />
-                </button>
-                {uiState.timerPopoverOpen && (
-                  <div className="utility-popover" role="dialog" aria-label="Study focus timer">
-                    <StudyTimer
-                      isHost={isHost}
-                      timer={rtc.studyTimer}
-                      onSelectPreset={rtc.selectTimerPreset}
-                      onStart={rtc.startStudyTimer}
-                      onPause={rtc.pauseStudyTimer}
-                      onReset={rtc.resetStudyTimer}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {isHost && (
-                <button
-                  type="button"
-                  className={`btn btn-compact utility-desktop-only ${roomLocked ? 'btn-primary' : 'btn-secondary'}`}
-                  disabled={!connected}
-                  onClick={onToggleLock}
-                  data-testid="room-lock-toggle"
-                >
-                  {roomLocked ? 'Unlock' : 'Lock'}
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="btn btn-secondary btn-compact utility-desktop-only"
-                disabled={!hasDeckPages}
-                onClick={() => setSaveVaultSignal((n) => n + 1)}
-                data-testid="save-deck-vault-button"
-              >
-                Save to Vault
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-primary btn-compact utility-desktop-only"
-                disabled={!hasDeckPages}
-                onClick={() => setOpenPdfSignal((n) => n + 1)}
-                data-testid="utility-export-pdf-button"
-              >
-                Export PDF
-              </button>
-            </>
-          )}
-
-          {mode === 'hangout' && isHost && (
-            <button
-              type="button"
-              className={`btn btn-compact utility-desktop-only ${roomLocked ? 'btn-primary' : 'btn-secondary'}`}
+          {isHost && (
+            <IconButton
+              icon={roomLocked ? Lock : LockOpen}
+              label={roomLocked ? 'Unlock room' : 'Lock room'}
+              tone={roomLocked ? 'on' : 'plain'}
+              className="bar-wide"
               disabled={!connected}
               onClick={onToggleLock}
               data-testid="room-lock-toggle"
-            >
-              {roomLocked ? 'Unlock' : 'Lock'}
-            </button>
+            />
           )}
-
-          <div className="utility-more-wrap">
-            <button
-              type="button"
-              className="btn btn-secondary btn-compact"
-              aria-label="More room actions"
-              aria-expanded={moreMenuOpen}
-              onClick={() => setMoreMenuOpen((v) => !v)}
-              data-testid="utility-more-button"
-            >
-              ⋯
-            </button>
-            {moreMenuOpen && (
-              <div className="utility-popover utility-more-menu" role="menu" data-testid="utility-more-menu">
-                {hasInviteUrl && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="btn btn-secondary btn-compact"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      onCopyInvite();
-                    }}
-                  >
-                    Copy invite link
-                  </button>
-                )}
-                {isHost && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="btn btn-secondary btn-compact"
-                      disabled={!connected}
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onToggleLock();
-                      }}
-                    >
-                      {roomLocked ? 'Unlock room' : 'Lock room'}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="btn btn-secondary btn-compact"
-                      disabled={!connected}
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onSwitchMode('call');
-                      }}
-                      data-testid="switch-to-call-button"
-                    >
-                      Switch to PrivateTime
-                    </button>
-                  </>
-                )}
-                {mode === 'study' && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="btn btn-secondary btn-compact"
-                      disabled={!hasDeckPages}
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        setSaveVaultSignal((n) => n + 1);
-                      }}
-                    >
-                      Save to Vault
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="btn btn-secondary btn-compact"
-                      disabled={!hasDeckPages}
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        setOpenPdfSignal((n) => n + 1);
-                      }}
-                    >
-                      Export PDF
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="btn btn-secondary btn-compact"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    dispatchUi({ type: 'set-overlay', overlay: 'shortcuts' });
-                  }}
-                >
-                  Keyboard shortcuts
-                </button>
-              </div>
-            )}
-          </div>
+          {mode === 'study' && (
+            <>
+              <IconButton
+                icon={Archive}
+                label="Save to Vault"
+                className="bar-wide"
+                disabled={!hasDeckPages}
+                onClick={() => setSaveVaultSignal((n) => n + 1)}
+                data-testid="save-deck-vault-button"
+              />
+              <IconButton
+                icon={FileDown}
+                label="Export PDF"
+                className="bar-wide"
+                disabled={!hasDeckPages}
+                onClick={() => setOpenPdfSignal((n) => n + 1)}
+                data-testid="utility-export-pdf-button"
+              />
+              <button
+                type="button"
+                ref={timerButton}
+                className={`timer-pill${rtc.studyTimer.status === 'running' ? ' timer-pill-live' : ''}`}
+                aria-label="Focus timer"
+                title="Focus timer"
+                aria-expanded={uiState.timerPopoverOpen}
+                onClick={() => dispatchUi({ type: 'toggle-timer-popover' })}
+                data-testid="toggle-timer-button"
+              >
+                <Timer aria-hidden="true" />
+                <ClockPill timer={rtc.studyTimer} />
+              </button>
+            </>
+          )}
+          <IconButton
+            icon={Ellipsis}
+            label="More room actions"
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            buttonRef={moreButton}
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            data-testid="utility-more-button"
+          />
         </div>
       </header>
 
+      {uiState.timerPopoverOpen && mode === 'study' && (
+        <Sheet
+          title="Focus timer"
+          anchor={timerButton}
+          onClose={() => dispatchUi({ type: 'toggle-timer-popover', open: false })}
+        >
+          <StudyTimer
+            isHost={isHost}
+            timer={rtc.studyTimer}
+            onSelectPreset={rtc.selectTimerPreset}
+            onStart={rtc.startStudyTimer}
+            onPause={rtc.pauseStudyTimer}
+            onReset={rtc.resetStudyTimer}
+          />
+        </Sheet>
+      )}
+
+      {moreMenuOpen && (
+        <Sheet title="Room" anchor={moreButton} onClose={() => setMoreMenuOpen(false)}>
+          <div role="menu" className="menu" data-testid="utility-more-menu">
+            <RowGroup>
+              {hasInviteUrl && (
+                <Row
+                  role="menuitem"
+                  icon={UserPlus}
+                  label="Copy invite link"
+                  onClick={fromMenu(onCopyInvite)}
+                />
+              )}
+              {isHost && (
+                <Row
+                  role="menuitem"
+                  icon={roomLocked ? LockOpen : Lock}
+                  label={roomLocked ? 'Unlock room' : 'Lock room'}
+                  disabled={!connected}
+                  onClick={fromMenu(onToggleLock)}
+                />
+              )}
+              {isHost && (
+                <Row
+                  role="menuitem"
+                  icon={Video}
+                  label="Switch to PrivateTime"
+                  disabled={!connected}
+                  onClick={fromMenu(() => onSwitchMode('call'))}
+                  data-testid="switch-to-call-button"
+                />
+              )}
+              {mode === 'study' && (
+                <>
+                  <Row
+                    role="menuitem"
+                    icon={Archive}
+                    label="Save to Vault"
+                    disabled={!hasDeckPages}
+                    onClick={fromMenu(() => setSaveVaultSignal((n) => n + 1))}
+                  />
+                  <Row
+                    role="menuitem"
+                    icon={FileDown}
+                    label="Export PDF"
+                    disabled={!hasDeckPages}
+                    onClick={fromMenu(() => setOpenPdfSignal((n) => n + 1))}
+                  />
+                </>
+              )}
+              <Row
+                role="menuitem"
+                icon={Keyboard}
+                className="needs-keyboard"
+                label="Keyboard shortcuts"
+                onClick={fromMenu(() => dispatchUi({ type: 'set-overlay', overlay: 'shortcuts' }))}
+              />
+            </RowGroup>
+          </div>
+        </Sheet>
+      )}
+
       {/* Persistent Filmstrip — stays at the exact same React position across Study <-> Hangout */}
-      <div className="studio-filmstrip-slot">
+      <div className="studio-strip">
         <Filmstrip mode={mode}>
           <StudyVideoStrip
             hangout={mode === 'hangout'}
@@ -418,7 +416,6 @@ export function SharedStudio({
             peers={peers}
             localFaceStream={rtc.localFaceStream}
             faceCameraActive={rtc.faceCameraActive}
-            faceCameraBusy={rtc.faceCameraBusy}
             faceCameraError={rtc.faceCameraError}
             selfMirrored={rtc.selfMirrored}
             canFlipCamera={rtc.canFlipCamera}
@@ -433,6 +430,8 @@ export function SharedStudio({
             routes={rtc.routes}
             peerVolumes={peerVolumes}
             peerLocalMuted={peerLocalMuted}
+            inviteCopied={copyStatus === 'copied'}
+            onInvite={hasInviteUrl ? onCopyInvite : undefined}
             onToggleCamera={() => void rtc.toggleFaceCamera()}
             onFlipCamera={() => void rtc.flipCamera()}
             onToggleMirror={rtc.toggleSelfMirror}
@@ -444,66 +443,68 @@ export function SharedStudio({
       </div>
 
       {/* Main Stage Area: Exclusively StudyScene OR HangoutScene */}
-      <main className="studio-main-slot">
+      <main className="studio-main">
         {mode === 'study' ? (
           <div
-            className={`study-scene-grid${uiState.studyInspector ? ' with-inspector' : ''}`}
+            className={`study${uiState.studyInspector ? ' study-with-panel' : ''}`}
             data-testid="study-scene"
           >
-            <section className="study-stage-column">
-              <div className="study-stage-bar" role="tablist" aria-label="Study stage">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={uiState.studyStage === 'deck'}
-                  className={`stage-tab-btn${uiState.studyStage === 'deck' ? ' active' : ''}`}
-                  onClick={() =>
-                    dispatchUi({
-                      type: 'select-study-stage',
-                      stage: 'deck',
-                      screenAvailable: studyScreen.isAnyoneSharing,
-                    })
-                  }
-                  data-testid="study-stage-tab-deck"
-                >
-                  Deck ({rtc.deck.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={uiState.studyStage === 'screen'}
-                  disabled={!studyScreen.isAnyoneSharing}
-                  className={`stage-tab-btn${uiState.studyStage === 'screen' ? ' active' : ''}`}
-                  onClick={() =>
-                    dispatchUi({
-                      type: 'select-study-stage',
-                      stage: 'screen',
-                      screenAvailable: studyScreen.isAnyoneSharing,
-                    })
-                  }
-                  data-testid="study-stage-tab-screen"
-                >
-                  Shared Screen
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={uiState.studyStage === 'live-desk'}
-                  className={`stage-tab-btn${uiState.studyStage === 'live-desk' ? ' active' : ''}`}
-                  onClick={() =>
-                    dispatchUi({
-                      type: 'select-study-stage',
-                      stage: 'live-desk',
-                      screenAvailable: studyScreen.isAnyoneSharing,
-                    })
-                  }
-                  data-testid="study-stage-tab-livedesk"
-                >
-                  Live Desk
-                </button>
-                <button
-                  type="button"
-                  className="stage-tab-btn stage-add-btn"
+            <section className="study-column">
+              <div className="stage-bar">
+                <div className="segments" role="tablist" aria-label="Study stage">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={uiState.studyStage === 'deck'}
+                    onClick={() =>
+                      dispatchUi({
+                        type: 'select-study-stage',
+                        stage: 'deck',
+                        screenAvailable: studyScreen.isAnyoneSharing,
+                      })
+                    }
+                    data-testid="study-stage-tab-deck"
+                  >
+                    <Layers aria-hidden="true" />
+                    {rtc.deck.length > 0 ? `Deck (${rtc.deck.length})` : 'Deck'}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={uiState.studyStage === 'screen'}
+                    disabled={!studyScreen.isAnyoneSharing}
+                    onClick={() =>
+                      dispatchUi({
+                        type: 'select-study-stage',
+                        stage: 'screen',
+                        screenAvailable: studyScreen.isAnyoneSharing,
+                      })
+                    }
+                    data-testid="study-stage-tab-screen"
+                  >
+                    <MonitorUp aria-hidden="true" />
+                    Screen
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={uiState.studyStage === 'live-desk'}
+                    onClick={() =>
+                      dispatchUi({
+                        type: 'select-study-stage',
+                        stage: 'live-desk',
+                        screenAvailable: studyScreen.isAnyoneSharing,
+                      })
+                    }
+                    data-testid="study-stage-tab-livedesk"
+                  >
+                    <ScanLine aria-hidden="true" />
+                    Live desk
+                  </button>
+                </div>
+                <IconButton
+                  icon={Plus}
+                  label="Add page"
                   onClick={() => {
                     dispatchUi({
                       type: 'select-study-stage',
@@ -513,9 +514,7 @@ export function SharedStudio({
                     setOpenFilePickerSignal((n) => n + 1);
                   }}
                   data-testid="stage-add-page-button"
-                >
-                  + Add page
-                </button>
+                />
               </div>
 
               {studyScreen.error && (
@@ -525,7 +524,7 @@ export function SharedStudio({
               )}
 
               {/* Exclusive StudyStage: renders EXACTLY ONE of Deck, SharedScreen, or LiveDesk */}
-              <div className="study-stage-viewport">
+              <div className="stage">
                 {uiState.studyStage === 'screen' && studyScreen.isAnyoneSharing ? (
                   <StudyScreenStage
                     presenterName={peers.find((p) => p.peerId === presenter)?.nickname ?? 'Classmate'}
@@ -605,12 +604,21 @@ export function SharedStudio({
 
             {/* Exclusive StudyInspector: Phone | People | Info — exactly ONE mounted tabpanel */}
             {uiState.studyInspector && (
+              <button
+                type="button"
+                className="panel-scrim"
+                aria-label="Close panel"
+                tabIndex={-1}
+                onClick={() => dispatchUi({ type: 'select-study-inspector', tab: null })}
+              />
+            )}
+            {uiState.studyInspector && (
               <aside
-                className="study-inspector"
+                className="panel"
                 aria-label="Study inspector"
                 data-testid="room-side-rail"
               >
-                <div className="inspector-header">
+                <div className="panel-head">
                   <div className="segments" role="tablist" aria-label="Inspector tabs">
                     <button
                       type="button"
@@ -621,6 +629,7 @@ export function SharedStudio({
                       onClick={() => dispatchUi({ type: 'select-study-inspector', tab: 'phone' })}
                       data-testid="inspector-tab-phone"
                     >
+                      <Smartphone aria-hidden="true" />
                       Phone
                     </button>
                     <button
@@ -632,7 +641,8 @@ export function SharedStudio({
                       onClick={() => dispatchUi({ type: 'select-study-inspector', tab: 'people' })}
                       data-testid="inspector-tab-people"
                     >
-                      People ({peers.length})
+                      <Users aria-hidden="true" />
+                      People
                     </button>
                     <button
                       type="button"
@@ -643,20 +653,19 @@ export function SharedStudio({
                       onClick={() => dispatchUi({ type: 'select-study-inspector', tab: 'info' })}
                       data-testid="inspector-tab-info"
                     >
+                      <Info aria-hidden="true" />
                       Info
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-compact inspector-close-btn"
-                    aria-label="Close inspector"
+                  <IconButton
+                    icon={X}
+                    size="sm"
+                    label="Close inspector"
                     onClick={() => dispatchUi({ type: 'select-study-inspector', tab: null })}
-                  >
-                    ×
-                  </button>
+                  />
                 </div>
 
-                <div className="inspector-body">
+                <div className="panel-body">
                   {uiState.studyInspector === 'phone' && (
                     <div
                       id="inspector-panel-phone"
@@ -689,10 +698,10 @@ export function SharedStudio({
                       id="inspector-panel-people"
                       role="tabpanel"
                       aria-labelledby="inspector-tab-people"
-                      className="inspector-people-panel"
+                      className="people"
                     >
-                      <div className="roster-header">
-                        <h2 className="section-title">Connected roster ({peers.length}/4)</h2>
+                      <div className="people-head">
+                        <h2>{peers.length} of 4 here</h2>
                         {rtc.roomLocal && (
                           <div data-testid="room-local">
                             <RouteBadge route="likely-local" />
@@ -700,132 +709,130 @@ export function SharedStudio({
                         )}
                       </div>
 
-                      <ul className="roster-list" data-testid="roster-list">
+                      <ul className="people-list" data-testid="roster-list">
                         {peers.map((peer) => {
                           const isSpeaking = Boolean(speakingByPeer[peer.peerId]);
                           const isRaised = Boolean(rtc.raisedHands[peer.peerId]);
                           const isSelf = peer.peerId === peerId;
                           const vol = peerVolumes[peer.peerId] ?? 1;
                           const localMuted = Boolean(peerLocalMuted[peer.peerId]);
+                          const state = rtc.peerStates[peer.peerId] ?? 'connecting';
                           return (
                             <li
                               key={peer.peerId}
-                              className={`roster-item${isSpeaking ? ' speaking-active' : ''}`}
+                              className="person"
                               data-testid={`roster-peer-${peer.role}`}
                               data-peer-id={peer.peerId}
                             >
-                              <div className="roster-row-top">
-                                <span className="roster-name">
-                                  {peer.nickname}
-                                  {isSelf && ' (You)'}
-                                </span>
-                                <div className="roster-badges">
-                                  {isSpeaking && (
-                                    <span className="badge badge-success" data-testid="speaking-badge">
-                                      Speaking
-                                    </span>
-                                  )}
-                                  {isRaised && (
-                                    <span className="badge badge-warning" data-testid="raised-hand-badge">
-                                      Hand raised
-                                    </span>
-                                  )}
-                                  <span
-                                    className={`badge ${peer.role === 'host' ? 'badge-primary' : 'badge-neutral'}`}
-                                  >
-                                    {peer.role === 'host' ? 'Host' : 'Participant'}
+                              <div
+                                className="person-link"
+                                {...(isSelf ? {} : { 'data-testid': 'friend-link', 'data-state': state })}
+                              >
+                              <div className="person-top">
+                                <Avatar name={peer.nickname} speaking={isSpeaking} />
+                                <div className="person-text">
+                                  <span className="person-name">
+                                    {peer.nickname}
+                                    {isSelf && ' (You)'}
                                   </span>
-                                  {isHost && !isSelf && (
-                                    <button
-                                      type="button"
-                                      className="btn btn-secondary btn-compact"
-                                      disabled={!connected}
-                                      onClick={() => onKickPeer(peer.peerId)}
-                                      data-testid="kick-peer-button"
-                                    >
-                                      Remove
-                                    </button>
-                                  )}
+                                  <span className="person-meta">
+                                    {peer.role === 'host' ? 'Host' : 'Participant'}
+                                    {!isSelf && (
+                                      <span>
+                                        {' · '}
+                                        <span className="person-state">{state}</span>
+                                        {state === 'connected' && (
+                                            <RouteBadge route={rtc.routes[peer.peerId]} />
+                                        )}
+                                      </span>
+                                    )}
+                                  </span>
                                 </div>
+                                {isSpeaking && (
+                                  <span className="sr-only" data-testid="speaking-badge">
+                                    Speaking
+                                  </span>
+                                )}
+                                {isRaised && (
+                                  <span
+                                    className="person-hand"
+                                    title="Hand raised"
+                                    data-testid="raised-hand-badge"
+                                  >
+                                    <Hand aria-hidden="true" />
+                                    <span className="sr-only">Hand raised</span>
+                                  </span>
+                                )}
+                                {isHost && !isSelf && (
+                                  <IconButton
+                                    icon={UserX}
+                                    size="sm"
+                                    label={`Remove ${peer.nickname}`}
+                                    disabled={!connected}
+                                    onClick={() => onKickPeer(peer.peerId)}
+                                    data-testid="kick-peer-button"
+                                  />
+                                )}
                               </div>
 
                               {!isSelf && (
-                                <div className="roster-row-meta">
-                                  <span
-                                    className="friend-link"
-                                    data-testid="friend-link"
-                                    data-state={rtc.peerStates[peer.peerId] ?? 'connecting'}
-                                  >
-                                    {rtc.peerStates[peer.peerId] ?? 'connecting'}
-                                    <RouteBadge
-                                      route={
-                                        rtc.peerStates[peer.peerId] === 'connected'
-                                          ? rtc.routes[peer.peerId]
-                                          : undefined
-                                      }
-                                    />
-                                    <RelayStatus
-                                      state={rtc.peerStates[peer.peerId] ?? 'connecting'}
-                                      route={rtc.routes[peer.peerId]}
-                                      notice={rtc.relayNotices[peer.peerId] ?? null}
-                                      onRetryDirect={() => rtc.retryDirect(peer.peerId)}
-                                    />
-                                  </span>
-
+                                <>
+                                  <RelayStatus
+                                    state={state}
+                                    route={rtc.routes[peer.peerId]}
+                                    notice={rtc.relayNotices[peer.peerId] ?? null}
+                                    onRetryDirect={() => rtc.retryDirect(peer.peerId)}
+                                  />
                                   <div
-                                    className="peer-audio-control"
+                                    className="person-audio"
                                     data-testid={`peer-audio-control-${peer.peerId}`}
                                   >
-                                    <input
-                                      type="range"
-                                      min={0}
-                                      max={100}
-                                      step={5}
-                                      value={localMuted ? 0 : Math.round(vol * 100)}
-                                      aria-label={`Volume for ${peer.nickname}`}
-                                      onChange={(e) =>
-                                        onPeerVolumeChange(peer.peerId, Number(e.target.value) / 100)
-                                      }
-                                      data-testid="peer-volume-slider"
-                                    />
-                                    <button
-                                      type="button"
-                                      className="btn btn-secondary btn-compact"
+                                    <IconButton
+                                      icon={localMuted ? VolumeX : Volume2}
+                                      size="sm"
+                                      tone={localMuted ? 'off' : 'plain'}
+                                      label={localMuted ? 'Unmute local' : 'Mute local'}
                                       aria-pressed={localMuted}
                                       onClick={() => onPeerLocalMuteToggle(peer.peerId)}
                                       data-testid="peer-local-mute"
-                                    >
-                                      {localMuted ? 'Unmute local' : 'Mute local'}
-                                    </button>
+                                    />
+                                    <Slider
+                                      label={`Volume for ${peer.nickname}`}
+                                      value={localMuted ? 0 : vol}
+                                      onChange={(v) => onPeerVolumeChange(peer.peerId, v)}
+                                      testId="peer-volume-slider"
+                                    />
                                   </div>
-                                </div>
+                                </>
                               )}
+                              </div>
                             </li>
                           );
                         })}
                       </ul>
 
-                      {rtc.micGranted && rtc.audioInputDevices.length > 0 && (
-                        <div className="field-group" style={{ marginTop: '0.75rem' }}>
-                          <label className="field-label" htmlFor="inspector-mic-select">
-                            Microphone input
-                          </label>
-                          <select
-                            id="inspector-mic-select"
-                            className="theme-select"
-                            aria-label="Microphone input"
+                      <RowGroup label="Room">
+                        {hasInviteUrl && (
+                          <Row
+                            icon={copyStatus === 'copied' ? Check : UserPlus}
+                            label={copyStatus === 'copied' ? 'Link copied' : 'Invite someone'}
+                            onClick={onCopyInvite}
+                          />
+                        )}
+                        {rtc.micGranted && rtc.audioInputDevices.length > 0 && (
+                          <SelectRow
+                            icon={Mic}
+                            label="Microphone input"
                             value={rtc.selectedMicId}
-                            onChange={(e) => void rtc.selectAudioInput(e.target.value)}
-                            data-testid="mic-device-select"
-                          >
-                            {rtc.audioInputDevices.map((dev) => (
-                              <option key={dev.deviceId} value={dev.deviceId}>
-                                {dev.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
+                            options={rtc.audioInputDevices.map((d) => ({
+                              value: d.deviceId,
+                              label: d.label,
+                            }))}
+                            onChange={(id) => void rtc.selectAudioInput(id)}
+                            testId="mic-device-select"
+                          />
+                        )}
+                      </RowGroup>
                     </div>
                   )}
 
@@ -834,73 +841,61 @@ export function SharedStudio({
                       id="inspector-panel-info"
                       role="tabpanel"
                       aria-labelledby="inspector-tab-info"
-                      className="inspector-info-panel"
                       data-testid="room-info-panel"
                     >
-                      <h2 className="section-title">Network &amp; Support</h2>
-                      <div className="info-group">
+                      <RowGroup label="Connection">
                         {isHost ? (
-                          <label className="field-label" htmlFor="info-relay-policy">
-                            Relay policy
-                            <select
-                              id="info-relay-policy"
-                              className="theme-select"
-                              data-testid="relay-policy"
-                              value={policy}
-                              disabled={!connected}
-                              onChange={(e) =>
-                                onSetRelayPolicy(
-                                  e.target.value === 'direct-only' ? 'direct-only' : 'auto'
-                                )
-                              }
-                            >
-                              <option value="auto">Auto (Recommended)</option>
-                              <option value="direct-only">Direct only (Zero relay)</option>
-                            </select>
-                          </label>
+                          <SelectRow
+                            icon={Waypoints}
+                            label="Relay policy"
+                            value={policy}
+                            disabled={!connected}
+                            options={[
+                              { value: 'auto', label: 'Auto (Recommended)' },
+                              { value: 'direct-only', label: 'Direct only (Zero relay)' },
+                            ]}
+                            onChange={(v) => onSetRelayPolicy(v === 'direct-only' ? 'direct-only' : 'auto')}
+                            testId="relay-policy"
+                          />
                         ) : (
-                          <p className="muted-text" style={{ margin: 0 }}>
-                            Relay policy:{' '}
-                            <strong data-testid="active-policy">
+                          <div className="row">
+                            <Waypoints aria-hidden="true" />
+                            <span className="row-label">Relay policy</span>
+                            <span className="row-value" data-testid="active-policy">
                               {policy === 'auto' ? 'Auto' : 'Direct only'}
-                            </strong>
-                          </p>
+                            </span>
+                          </div>
                         )}
                         {isHost && (
-                          <span className="muted-text" data-testid="active-policy">
+                          <span className="sr-only" data-testid="active-policy">
                             {policy === 'auto' ? 'Auto' : 'Direct only'}
                           </span>
                         )}
-                        <p className="muted-text" style={{ fontSize: '0.8rem', margin: 0 }}>
-                          Auto requests a relay only when a direct peer link fails. Direct only
-                          blocks new relay grants and renewals.
-                        </p>
-                      </div>
-
-                      <div className="info-group">
-                        <h3 className="sub-heading">Support &amp; diagnostics</h3>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-compact"
+                      </RowGroup>
+                      <p className="row-note">
+                        Auto uses a relay only when two people cannot connect directly. Direct only
+                        never uses one.
+                      </p>
+                      <RowGroup label="Support">
+                        <Row
+                          icon={ClipboardList}
+                          label="Copy pilot debug report"
                           onClick={onCopyPilotReport}
                           data-testid="copy-pilot-report-button"
-                        >
-                          Copy pilot debug report
-                        </button>
-                        {copyReportStatus && (
-                          <span role="status" className="muted-text" style={{ fontSize: '0.8rem' }}>
-                            {copyReportStatus}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-compact"
+                        />
+                        <Row
+                          icon={Keyboard}
+                          className="needs-keyboard"
+                          label="Keyboard shortcuts"
                           onClick={() => dispatchUi({ type: 'set-overlay', overlay: 'shortcuts' })}
                           data-testid="open-shortcuts-button"
-                        >
-                          Keyboard shortcuts
-                        </button>
-                      </div>
+                        />
+                      </RowGroup>
+                      {copyReportStatus && (
+                        <p role="status" className="row-note">
+                          {copyReportStatus}
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -921,6 +916,7 @@ export function SharedStudio({
               onVoiceMasterVolumeChange={onVoiceMasterVolumeChange}
               activeTab={uiState.hangoutTab}
               drawerOpen={uiState.hangoutDrawerOpen}
+              onCloseDrawer={() => dispatchUi({ type: 'toggle-hangout-drawer', open: false })}
               onSelectTab={(tab) => dispatchUi({ type: 'select-hangout-tab', tab })}
               claim={onClaimStage}
               connected={connected}
@@ -929,117 +925,103 @@ export function SharedStudio({
         )}
       </main>
 
-      {/* Row 4: Single-row StudioDock */}
-      <nav
-        className="studio-dock"
-        aria-label="Room controls"
-        data-testid="room-control-dock"
-      >
-        <button
-          type="button"
-          className={`btn btn-compact ${!effectiveMuted ? 'btn-primary' : 'btn-secondary'}`}
+      <nav className="dock" aria-label="Room controls" data-testid="room-control-dock">
+        <IconButton
+          icon={effectiveMuted ? MicOff : Mic}
+          size="lg"
+          tone={rtc.pushToTalkActive ? 'on' : effectiveMuted ? 'off' : 'plain'}
+          label={rtc.pushToTalkActive ? 'Push to talk is live' : rtc.isMuted ? 'Unmute' : 'Mute'}
           aria-pressed={!effectiveMuted}
           onClick={() => void rtc.toggleMic()}
           data-testid="mic-toggle-button"
-        >
-          {rtc.pushToTalkActive ? 'PTT live' : rtc.isMuted ? 'Unmute' : 'Mute'}
-        </button>
-
+        />
         {rtc.pushToTalkActive && (
-          <span className="badge badge-primary dock-desktop-only" data-testid="ptt-active-badge">
+          <span className="sr-only" data-testid="ptt-active-badge">
             PTT
           </span>
         )}
-
-        <button
-          type="button"
-          className={`btn btn-compact ${rtc.faceCameraActive ? 'btn-primary' : 'btn-secondary'}`}
+        <IconButton
+          icon={rtc.faceCameraActive ? Video : VideoOff}
+          size="lg"
+          tone={rtc.faceCameraActive ? 'plain' : 'off'}
+          label={rtc.faceCameraActive ? 'Camera off' : 'Camera'}
           aria-pressed={rtc.faceCameraActive}
           disabled={rtc.faceCameraBusy}
           onClick={() => void rtc.toggleFaceCamera()}
           data-testid="dock-camera-button"
-        >
-          {rtc.faceCameraActive ? 'Cam off' : 'Camera'}
-        </button>
-
-        <button
-          type="button"
-          className={`btn btn-compact ${rtc.isHandRaised ? 'btn-primary' : 'btn-secondary'}`}
+        />
+        <IconButton
+          icon={Hand}
+          size="lg"
+          tone={rtc.isHandRaised ? 'on' : 'plain'}
+          label={rtc.isHandRaised ? 'Lower hand' : 'Raise hand'}
           aria-pressed={rtc.isHandRaised}
           onClick={rtc.toggleRaiseHand}
           data-testid="raise-hand-button"
-        >
-          {rtc.isHandRaised ? (
-            <span>
-              Lower<span className="utility-desktop-only"> hand</span>
-            </span>
-          ) : (
-            'Hand'
-          )}
-        </button>
+        />
 
         {mode === 'study' && (
           <>
-            <button
-              type="button"
-              className={`btn btn-compact ${studyScreen.isLocalSharing ? 'btn-danger' : 'btn-secondary'}`}
-              disabled={
-                !studyScreen.isLocalSharing &&
-                (!studyScreen.supported || Boolean(presenter) || studyScreen.busy || !connected)
-              }
-              onClick={() => {
-                if (studyScreen.isLocalSharing) {
-                  studyScreen.stopScreenShare(true);
-                } else {
-                  void studyScreen.startScreenShare();
+            {(studyScreen.supported || studyScreen.isLocalSharing) && (
+              <IconButton
+                icon={studyScreen.isLocalSharing ? MonitorX : MonitorUp}
+                size="lg"
+                tone={studyScreen.isLocalSharing ? 'on' : 'plain'}
+                label={studyScreen.isLocalSharing ? 'Stop sharing screen' : 'Share screen'}
+                disabled={
+                  !studyScreen.isLocalSharing && (Boolean(presenter) || studyScreen.busy || !connected)
                 }
-              }}
-              data-testid="study-screen-share-button"
-            >
-              {studyScreen.isLocalSharing ? 'Stop share' : 'Share'}
-            </button>
-
-            <button
-              type="button"
-              className={`btn btn-compact dock-desktop-only ${uiState.studyInspector === 'phone' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  if (studyScreen.isLocalSharing) {
+                    studyScreen.stopScreenShare(true);
+                  } else {
+                    void studyScreen.startScreenShare();
+                  }
+                }}
+                data-testid="study-screen-share-button"
+              />
+            )}
+            <IconButton
+              icon={Smartphone}
+              size="lg"
+              className="dock-wide"
+              label="Use my phone as a camera"
               onClick={() => dispatchUi({ type: 'select-study-inspector', tab: 'phone' })}
               data-testid="dock-phone-button"
-            >
-              Phone QR
-            </button>
-
-            <button
-              type="button"
-              className={`btn btn-compact ${uiState.studyInspector !== null ? 'btn-primary' : 'btn-secondary'}`}
+            />
+            <IconButton
+              icon={Users}
+              size="lg"
+              tone={uiState.studyInspector !== null ? 'on' : 'plain'}
+              badge={peers.length}
+              label={uiState.studyInspector !== null ? 'Hide panel' : `People and room info (${peers.length})`}
               aria-expanded={uiState.studyInspector !== null}
               onClick={() => dispatchUi({ type: 'toggle-study-inspector', fallback: 'people' })}
               data-testid="toggle-side-rail"
-            >
-              {uiState.studyInspector !== null ? 'Hide panel' : `Panel (${remotePeers.length + 1})`}
-            </button>
+            />
           </>
         )}
 
         {mode === 'hangout' && (
-          <button
-            type="button"
-            className={`btn btn-compact ${uiState.hangoutDrawerOpen ? 'btn-primary' : 'btn-secondary'}`}
+          <IconButton
+            icon={MessageCircle}
+            size="lg"
+            tone={uiState.hangoutDrawerOpen ? 'on' : 'plain'}
+            label={uiState.hangoutDrawerOpen ? 'Hide chat' : 'Chat'}
             aria-expanded={uiState.hangoutDrawerOpen}
             onClick={() => dispatchUi({ type: 'toggle-hangout-drawer' })}
             data-testid="toggle-hangout-drawer"
-          >
-            {uiState.hangoutDrawerOpen ? 'Hide chat' : 'Chat'}
-          </button>
+          />
         )}
 
-        <button
-          type="button"
-          className="btn btn-danger btn-compact"
+        <IconButton
+          icon={LogOut}
+          size="lg"
+          tone="danger"
+          label="Leave"
           onClick={onLeaveRoom}
           data-testid="leave-room-button"
-        >
-          Leave
-        </button>
+        />
       </nav>
     </div>
   );

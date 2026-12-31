@@ -131,6 +131,13 @@ export async function openStudyInspector(
   await expect(target).toHaveAttribute('aria-selected', 'true');
 }
 
+/** On phones the inspector is a sheet over the dock, so put it away before using the dock. */
+export async function closePhoneInspector(page: Page): Promise<void> {
+  if ((page.viewportSize()?.width ?? 1280) >= 768) return;
+  const close = page.getByRole('button', { name: 'Close inspector' });
+  if (await close.isVisible().catch(() => false)) await close.click();
+}
+
 export async function uploadAndSharePage(
   page: Page,
   options?: {

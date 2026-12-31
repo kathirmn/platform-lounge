@@ -62,7 +62,7 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
     const res = await request.get('/api/health');
     expect(res.status()).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-01' });
+    expect(body).toMatchObject({ ok: true, phase: '9B', buildId: 'phase9b-20261231-02' });
     expect(typeof body.turnConfigured).toBe('boolean');
   });
 
@@ -123,8 +123,8 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
       });
       await expect(guest.getByTestId('study-canvas')).toBeVisible({ timeout: 15_000 });
 
-      await host.getByTestId('study-camera-toggle').click();
-      await guest.getByTestId('study-camera-toggle').click();
+      await host.getByTestId('dock-camera-button').click();
+      await guest.getByTestId('dock-camera-button').click();
 
       // Both tiles show live <video> elements inside the collapsible filmstrip.
       await expect(host.getByTestId('study-video-strip').locator('video')).toHaveCount(2, {
@@ -136,21 +136,26 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
         hasText: 'StudyHost (You)',
       });
       await expect(selfTile).toHaveAttribute('data-mirrored', 'true');
-      await host.getByTestId('study-mirror-toggle').click();
+      await selfTile.getByTestId('tile-options-button').click();
+      await host.getByTestId('tile-mirror-button').click();
       await expect(selfTile).toHaveAttribute('data-mirrored', 'false');
+      await host.keyboard.press('Escape');
+      await expect(host.getByTestId('tile-options-sheet')).toHaveCount(0);
 
       // Pin/Spotlight, Local Hide Video, and Local Mute on remote tile.
       const remoteTile = host.locator('[data-testid="participant-video-tile"]', {
         hasText: 'StudyGuest',
       });
-      await remoteTile.hover();
-      await remoteTile.getByTestId('tile-pin-button').click();
+      await remoteTile.getByTestId('tile-options-button').click();
+      await host.getByTestId('tile-pin-button').click();
       await expect(remoteTile).toHaveAttribute('data-pinned', 'true');
-      await remoteTile.getByTestId('tile-hide-video-button').click();
+      await remoteTile.getByTestId('tile-options-button').click();
+      await host.getByTestId('tile-hide-video-button').click();
       await expect(remoteTile).toHaveAttribute('data-hidden-locally', 'true');
       await expect(remoteTile.getByTestId('participant-tile-avatar')).toBeVisible();
-      await remoteTile.getByTestId('tile-local-mute-button').click();
-      await expect(remoteTile.getByTestId('tile-local-mute-button')).toHaveText('Unmute');
+      await host.getByTestId('tile-local-mute-button').click();
+      await expect(host.getByTestId('tile-local-mute-button')).toHaveAttribute('aria-pressed', 'true');
+      await host.keyboard.press('Escape');
 
       // Collapse & reopen filmstrip.
       await host.getByTestId('toggle-study-video-strip').click();
@@ -224,10 +229,10 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
       // Verify explicit PrivateTime call-mic-button mute/unmute target (Audit Caveat #1).
       const hostMicBtn = host.getByTestId('call-mic-button');
       await expect(hostMicBtn).toHaveAttribute('aria-pressed', 'false');
-      await expect(hostMicBtn).toHaveAttribute('aria-label', 'Unmute microphone');
+      await expect(hostMicBtn).toHaveAccessibleName('Unmute microphone');
       await hostMicBtn.click();
       await expect(hostMicBtn).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
-      await expect(hostMicBtn).toHaveAttribute('aria-label', 'Mute microphone');
+      await expect(hostMicBtn).toHaveAccessibleName('Mute microphone');
       await hostMicBtn.click();
       await expect(hostMicBtn).toHaveAttribute('aria-pressed', 'false');
 
@@ -256,7 +261,7 @@ test.describe('Phase 8A — Unified Face Video, Per-Participant Controls & FaceT
       await host.getByTestId('call-more-button').click();
       await expect(host.getByTestId('call-options-popover')).toBeVisible();
       await host.getByTestId('call-fit-toggle').click();
-      await expect(host.getByTestId('call-fit-toggle')).toHaveText('Fit: Contain');
+      await expect(host.getByTestId('call-fit-toggle')).toHaveAttribute('aria-pressed', 'false');
       await host.getByTestId('call-filter-select').selectOption('warm-studio');
 
       // Trigger P2P reaction -> received on Guest without crossing WebSocket signaling!

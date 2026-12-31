@@ -1,3 +1,4 @@
+import { Archive, BookOpen, Clapperboard, Video } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { InkTool } from '@platform-lounge/ink';
 import {
@@ -1351,7 +1352,7 @@ export function App({ userAgentOverride }: AppProps) {
   if (pendingGuestKnock || isRoomPath) {
     return (
       <div className="entry-layout">
-        <header className="top-bar top-bar-quiet">
+        <header className="top">
           <div className="brand">
             <ModeIcon path="M4 21V3h10a6 6 0 010 12H9V8h5M9 19h11" />
             <span className="brand-name">Platform Lounge</span>
@@ -1405,7 +1406,7 @@ export function App({ userAgentOverride }: AppProps) {
               </h1>
               <p className="lead-text">Waiting for the host to approve your request.</p>
               <p className="reassure">
-                Joining as {pendingGuestKnock.displayName} • Mic muted • Camera off
+                Joining as {pendingGuestKnock.displayName}, mic muted, camera off
               </p>
               <div className="action-row">
                 <button
@@ -1450,7 +1451,7 @@ export function App({ userAgentOverride }: AppProps) {
                 )}
               </div>
 
-              <p className="reassure">Mic muted • Camera off • Zero server storage</p>
+              <p className="reassure">You join muted with your camera off. Nothing is stored on a server.</p>
 
               <div className="field-group">
                 <label htmlFor="guest-nickname" className="field-label">
@@ -1578,7 +1579,7 @@ export function App({ userAgentOverride }: AppProps) {
   // 5. CommonLayout (Landing Hub `/`).
   return (
     <div className="common-layout">
-      <header className="top-bar top-bar-quiet">
+      <header className="top">
         <div className="brand">
           <ModeIcon path="M4 21V3h10a6 6 0 010 12H9V8h5M9 19h11" />
           <span className="brand-name">Platform Lounge</span>
@@ -1587,9 +1588,12 @@ export function App({ userAgentOverride }: AppProps) {
           <button
             type="button"
             className="vault-link"
-            onClick={() => document.getElementById('saved-decks-heading')?.scrollIntoView()}
+            onClick={() =>
+              document.getElementById('saved-decks-heading')?.scrollIntoView({ behavior: 'smooth' })
+            }
           >
-            Offline Vault ({vaultCount})
+            <Archive aria-hidden="true" />
+            Saved decks ({vaultCount})
           </button>
           <Profile
             name={profileName}
@@ -1698,7 +1702,7 @@ export function App({ userAgentOverride }: AppProps) {
                   void handleJoinByCodeSubmit();
                 }
               }}
-              placeholder="Enter 6-character room code or paste invite link"
+              placeholder="Room code or invite link"
               data-testid="join-code-input"
             />
             <button
@@ -1720,7 +1724,7 @@ export function App({ userAgentOverride }: AppProps) {
           )}
         </section>
 
-        <section className="card common-modes-card" aria-labelledby="landing-heading" data-testid="landing-view">
+        <section className="modes-card" aria-labelledby="landing-heading" data-testid="landing-view">
           <h1 className="sr-only" id="landing-heading">
             Common Lounge
           </h1>
@@ -1731,10 +1735,10 @@ export function App({ userAgentOverride }: AppProps) {
           )}
           <div className="modes">
             <article>
-              <ModeIcon path="M3 6h12v12H3z M15 10l6-3v10l-6-3" />
+              <span className="mode-icon mode-call"><Video aria-hidden="true" /></span>
               <div>
                 <h2>PrivateTime</h2>
-                <p>Face-to-face video calls.</p>
+                <p>Video call with up to four people</p>
               </div>
               <button
                 type="button"
@@ -1748,10 +1752,10 @@ export function App({ userAgentOverride }: AppProps) {
             </article>
 
             <article>
-              <ModeIcon path="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14" />
+              <span className="mode-icon mode-study"><BookOpen aria-hidden="true" /></span>
               <div>
                 <h2>StudyLounge</h2>
-                <p>Shared canvas, scanner and focus timer.</p>
+                <p>Share pages, draw together, focus timer</p>
               </div>
               <button
                 type="button"
@@ -1765,10 +1769,10 @@ export function App({ userAgentOverride }: AppProps) {
             </article>
 
             <article>
-              <ModeIcon path="M3 4h18v16H3z M10 9l5 3-5 3z" />
+              <span className="mode-icon mode-hangout"><Clapperboard aria-hidden="true" /></span>
               <div>
                 <h2>Hangout</h2>
-                <p>Watch together, share a screen and chat.</p>
+                <p>Watch videos in sync and chat</p>
               </div>
               <button
                 type="button"

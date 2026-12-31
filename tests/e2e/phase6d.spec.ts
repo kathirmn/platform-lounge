@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import {
+import { closePhoneInspector,
   makeTestPngBuffer,
   openStudyInspector,
   setProfileName,
@@ -98,6 +98,7 @@ test('host policy, sanitized diagnostics and clean room re-entry', async ({ brow
       }));
     }, { roomCode, ownId });
     await expect.poll(() => denials.includes('direct_only')).toBe(true);
+    for (const page of pages) await closePhoneInspector(page);
     await host.getByTestId('mic-toggle-button').click();
     await expect(host.getByTestId('mic-toggle-button')).toHaveAttribute('aria-pressed', 'true');
     await uploadAndSharePage(host, {
@@ -114,12 +115,13 @@ test('host policy, sanitized diagnostics and clean room re-entry', async ({ brow
     }
     expect(raw).not.toMatch(/https?:|turn:|candidate:|credential|secret|sdp|(?:[0-9]+[.]){3}[0-9]+|::/i);
     const report = JSON.parse(raw);
-    expect(report).toMatchObject({ phase: '9B', buildId: 'phase9b-20261231-01',
+    expect(report).toMatchObject({ phase: '9B', buildId: 'phase9b-20261231-02',
       relayPolicy: 'direct-only', roomPeerCount: 2, deckPageCount: 1, companionPaired: false });
     expect(report.peers).toHaveLength(1);
     expect(report.peers[0].dataChannelState).toBe('open');
     for (const page of pages) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+      await closePhoneInspector(page);
       await page.getByTestId('leave-room-button').click();
       await expect(page.getByTestId('landing-view')).toBeVisible();
       await expect.poll(() => page.evaluate(() => {

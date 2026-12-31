@@ -6,6 +6,8 @@ import {
   type StudyTimerState,
 } from '@platform-lounge/protocol';
 import { playTimerChime } from '../audio/useAudioActivity';
+import { Bell, BellOff } from 'lucide-react';
+import { Row, RowGroup } from '../ui/kit';
 
 export interface StudyTimerProps {
   readonly isHost: boolean;
@@ -53,70 +55,53 @@ export function StudyTimer({
   }, [chimeMuted, isFinished, timer.seq]);
 
   return (
-    <section
-      className="study-timer-card"
-      aria-label="Synced study timer"
-      data-testid="study-timer-panel"
-    >
-      <div className="study-timer-header">
-        <div>
-          <span className="eyebrow">Synced focus timer (P2P)</span>
-          <div className="study-timer-readout-row">
-            <strong className="study-timer-clock" data-testid="study-timer-clock">
-              {formatted}
-            </strong>
-            <span className="badge badge-neutral" data-testid="study-timer-phase">
-              {timer.phaseLabel}
-            </span>
-            <span
-              className={`badge ${
-                timer.status === 'running' && !isFinished ? 'badge-success' : 'badge-neutral'
-              }`}
-              data-testid="study-timer-status"
-            >
-              {isFinished
-                ? 'Done'
-                : timer.status === 'running'
-                  ? 'Running'
-                  : timer.status === 'paused'
-                    ? 'Paused'
-                    : 'Ready'}
-            </span>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-compact"
-          aria-pressed={chimeMuted}
-          onClick={() => setChimeMuted((prev) => !prev)}
-          data-testid="timer-chime-toggle"
-        >
-          {chimeMuted ? 'Chime off' : 'Chime on'}
-        </button>
-      </div>
+    <section className="timer" aria-label="Synced study timer" data-testid="study-timer-panel">
+      <strong className="timer-clock" data-testid="study-timer-clock">
+        {formatted}
+      </strong>
+      <p className="timer-meta">
+        <span data-testid="study-timer-phase">{timer.phaseLabel}</span>
+        {' · '}
+        <span data-testid="study-timer-status">
+          {isFinished
+            ? 'Done'
+            : timer.status === 'running'
+              ? 'Running'
+              : timer.status === 'paused'
+                ? 'Paused'
+                : 'Ready'}
+        </span>
+      </p>
 
       {isHost ? (
-        <div className="study-timer-controls">
-          <div className="action-row">
+        <>
+          <div className="segments" role="group" aria-label="Timer length">
             {STUDY_TIMER_PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
-                className={`btn btn-compact ${
-                  timer.phaseLabel === preset.label ? 'btn-primary' : 'btn-secondary'
-                }`}
+                aria-label={preset.label}
+                aria-pressed={timer.phaseLabel === preset.label}
                 onClick={() => onSelectPreset(preset.durationMs, preset.label)}
                 data-testid={`timer-preset-${preset.id}`}
               >
-                {preset.label}
+                {Math.round(preset.durationMs / 60000)} min
               </button>
             ))}
           </div>
-          <div className="action-row">
+          <div className="timer-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={onReset}
+              data-testid="timer-reset-button"
+            >
+              Reset
+            </button>
             {timer.status === 'running' && !isFinished ? (
               <button
                 type="button"
-                className="btn btn-secondary btn-compact"
+                className="btn btn-primary"
                 onClick={onPause}
                 data-testid="timer-pause-button"
               >
@@ -125,28 +110,28 @@ export function StudyTimer({
             ) : (
               <button
                 type="button"
-                className="btn btn-primary btn-compact"
+                className="btn btn-primary"
                 onClick={onStart}
                 data-testid="timer-start-button"
               >
                 {timer.status === 'paused' ? 'Resume' : 'Start'}
               </button>
             )}
-            <button
-              type="button"
-              className="btn btn-secondary btn-compact"
-              onClick={onReset}
-              data-testid="timer-reset-button"
-            >
-              Reset
-            </button>
           </div>
-        </div>
+        </>
       ) : (
-        <p className="muted-text" style={{ margin: '0.35rem 0 0', fontSize: '0.82rem' }}>
-          Synced directly from the host over WebRTC.
-        </p>
+        <p className="row-note">The host controls this timer for everyone.</p>
       )}
+
+      <RowGroup>
+        <Row
+          icon={chimeMuted ? BellOff : Bell}
+          label="Chime when time is up"
+          on={!chimeMuted}
+          onClick={() => setChimeMuted((prev) => !prev)}
+          data-testid="timer-chime-toggle"
+        />
+      </RowGroup>
     </section>
   );
 }

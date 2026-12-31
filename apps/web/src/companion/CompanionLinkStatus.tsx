@@ -5,6 +5,7 @@ import type {
   Route,
 } from '@platform-lounge/rtc';
 import { RelayDisclosure } from '../room/RelayStatus';
+import { RouteBadge } from '../room/RouteBadge';
 
 interface LinkProps {
   state: PeerConnectionState;
@@ -12,6 +13,7 @@ interface LinkProps {
   route: Route;
   relayNotice: RelayNotice | null;
   retry: () => void;
+  policy?: 'auto' | 'direct-only';
 }
 
 export function CompanionLinkBadge({ state }: Pick<LinkProps, 'state'>) {
@@ -28,7 +30,7 @@ export function CompanionLinkBadge({ state }: Pick<LinkProps, 'state'>) {
   );
 }
 
-export function CompanionLinkDetails({ state, diagnostics, route, relayNotice, retry }: LinkProps) {
+export function CompanionLinkDetails({ state, diagnostics, route, relayNotice, retry, policy }: LinkProps) {
   const down = state === 'failed' || state === 'disconnected';
   const relayed = state === 'connected' && route === 'relayed';
   const denied = relayNotice?.phase === 'denied' ? relayNotice : null;
@@ -58,10 +60,15 @@ export function CompanionLinkDetails({ state, diagnostics, route, relayNotice, r
         </button>
       )}
       {diagnostics && (
-        <p className="muted-text" data-testid="companion-diagnostics">
-          Peer connection: {diagnostics.connectionState} · ICE: {diagnostics.iceConnectionState} ·
-          Gathering: {diagnostics.iceGatheringState}
-        </p>
+        <details className="conn-details">
+          <summary>Connection details</summary>
+          <RouteBadge route={state === 'connected' ? route : undefined} />
+          {policy && <p className="muted-text">Relay policy: {policy === 'auto' ? 'Auto' : 'Direct only'}</p>}
+          <p className="muted-text" data-testid="companion-diagnostics">
+            Peer connection: {diagnostics.connectionState} · ICE: {diagnostics.iceConnectionState} ·
+            Gathering: {diagnostics.iceGatheringState}
+          </p>
+        </details>
       )}
     </>
   );
