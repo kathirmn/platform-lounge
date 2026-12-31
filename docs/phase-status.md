@@ -707,3 +707,13 @@ All entries begin as pending. A phase may only be marked `PASS` after all requir
 - Not changed — Three dev-only `ws` advisories under Wrangler (N6); the side panel already starts closed below 1040 px.
 - Commands and exit codes — `lint`, `build`, `typecheck` → `0`; `test` → `0` (212/212); Wrangler dry run → `0`; `npx playwright test --workers=1` → `1` (40 passed, 1 failed in a new test that had not turned the camera on); that spec file after the fix → `0` (16/16 over two repeats).
 - Live and CI (`89cfe56`) — Both CI jobs passed. `phase9.spec.ts` on the deployed site (direct-only) passed 2 of 3; in the third, one participant still showed Hangout 5 s after the host switched back to StudyLounge (cause unknown).
+
+### Phase 9B follow-up • Interface redesign
+
+- Status — PENDING owner visual sign-off, real iPhone and Android checks, and a real TURN test. Build `phase9b-20261231-02`, revision `5e8c027`. Plan in `docs/ui-redesign-plan.md`.
+- Changed — Icon docks; one options button per video instead of buttons over faces; bottom sheets on phones and popovers on desktop; full-bleed PrivateTime; light and dark themes; new home, settings, join, study, hangout, notes and paired-phone screens. Adds `lucide-react`.
+- Defects fixed on the way — Mic mute and unmute was only announced when a camera changed, so others looked muted; notes covered the page strip; five pages collapsed the strip on a phone; the paired phone's shutter was below the fold.
+- Commands and exit codes — `lint` (one fast-refresh warning), `build`, `typecheck` → `0`; `test` → `0` (212/212); Wrangler dry run → `0`; `npx playwright test --workers=2` → `0` (41/41). Test hooks were updated for the new controls.
+- Screens reviewed — Two to four simulated participants at 390×700, 360×600, 844×390, 820×1100 and 1440×900, light and dark for phone and desktop. Simulated cameras only; not a device result.
+- Live — Health reports the new build. `phase9.spec.ts` (direct-only) passed 1 of 1.
+- Still open — `phase7a.spec.ts` missed `SHARING SCREEN` on the third participant in 2 runs during this work, then passed in the final runs. It is the intermittent failure recorded above; cause still unknown.
